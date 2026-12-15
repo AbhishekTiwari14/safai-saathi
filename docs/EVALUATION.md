@@ -54,6 +54,13 @@ This report documents the empirical evaluation, grounding checks, failure analys
   - **Stage 2 Field AI**: Succeeded on first attempt (`5,430 ms`, `469 / 198` tokens), produced verified complete Hindi summary and verbatim field quote, accepted & attached as provenance.
   - **Stage 3 Clean-Lane Multimodal (`clean-lane.jpg`)**: Succeeded on first attempt (`8,850 ms`, `1,826 / 341` tokens). Correctly visually identified the clean lane (`visualObservation`) and appended photographic limitation notice (`"फ़ोटो अकेले सटीक स्थान या पूरी गली की सफ़ाई साबित नहीं करती।"`), while conservatively flagging `hasConcern=true` despite `contradictions=[]`. Officer reviewed the photo in person, supplied explicit `overrideReason`, and completed `APPROVE` → `RESOLVED`.
 
+### 3.5 Hosted Production Verification (`SS-207`, Vercel Hobby)
+Verified in incognito Chromium against live production (`https://safai-saathi-web.vercel.app` & `https://safai-saathi-api.vercel.app`) across a full fresh cloned case (`SS-207` → `RESOLVED`):
+- **Stage 1 (`intake`, v1)**: `attemptsMade=1`, `status="ok"`, `8,763 ms`, `700 / 81` tokens, full qualifier `"मंदिर के पीछे वाली गली"` preserved.
+- **Stage 2 (`field`, v2, `clean-lane.jpg`)**: Attempt 1 transient error recovered on Attempt 2 (`attemptsMade=2`, `status="ok"`, `956 ms`, `466 / 154` tokens, `completion="complete"`, both attempts persisted in `ai_runs`).
+- **Stage 3 (`review`, v3, `clean-lane.jpg` multimodal)**: Attempt 1 transient error recovered on Attempt 2 (`attemptsMade=2`, `status="ok"`, `2,695 ms`, `1,780 / 397` tokens, `route="no_concern"`, `hasConcern=false`, citizen draft applied → `APPROVE` → `RESOLVED`).
+- **Hosted totals**: `3 / 3` AI operations succeeded (`1 / 3` first-attempt, `2 / 3` recovered via bounded 1-retry; `5` total provider attempts, `2,946` input / `632` output tokens on succeeded calls). Across all P6 checks (model check + held-out + local browser + hosted verification), total provider usage was `14 / 20` authorized attempts.
+
 ---
 
 ## 4. Failure Modes & Known Limitations
@@ -68,17 +75,24 @@ This report documents the empirical evaluation, grounding checks, failure analys
 
 ## 5. Reproduction & ₹0 Guardrails
 
+- **Sanitized evaluation fixture**: Public evaluation inputs and expectations for the evaluated cases (`S01`, `S03`, `S04`, `F01`, `F04`, `R01`, `R03`, `R04`) are published in [docs/fixtures/eval-cases.json](fixtures/eval-cases.json) alongside probe fixtures in [apps/api/fixtures/gemini-probe.json](../apps/api/fixtures/gemini-probe.json) and staged images in [apps/api/fixtures/samples/](../apps/api/fixtures/samples/).
 - **Offline automated checks** (zero live Gemini calls, zero cost):
   ```powershell
   cd apps/api
   uv run ruff check .
   uv run ruff format --check .
   uv run pytest -m "not integration and not live"
+  uv run python -m scripts.probe --offline
   ```
   ```powershell
   cd apps/web
   npm.cmd run check
   npm.cmd run build
   npm.cmd run test:e2e
+  ```
+- **Opt-in live probe** (only with an unbilled API key and `GEMINI_FREE_PROJECT_CONFIRMED=true` in ignored `apps/api/.env`):
+  ```powershell
+  cd apps/api
+  uv run python -m scripts.probe --live
   ```
 - **Cost & billing**: All evaluations run strictly on Google AI Studio free tier (`GEMINI_FREE_PROJECT_CONFIRMED=true`), Supabase free tier, and Vercel Hobby. Billing remains disabled and no paid inference or paid add-ons are used.
