@@ -297,19 +297,17 @@ def test_alembic_migrations_seed_and_competing_actions_against_postgres():
                     self.calls += 1
                     return ProviderCallResult(
                         parsed={
-                            "locality": "Ward A",
-                            "landmark": "Behind temple lane",
-                            "issue": "Garbage missed",
-                            "durationDays": 2,
-                            "missingFields": [],
+                            "locality": None,
+                            "landmark": "मंदिर के पीछे वाली गली",
+                            "issue": "गाड़ी नहीं आई",
+                            "durationDays": 3,
+                            "missingFields": ["locality"],
                             "possibleRelatedId": None,
                             "uncertain": False,
                             "evidenceQuotes": [
                                 {
                                     "source": "resident_original",
-                                    "quote": demo_a.originalText
-                                    if hasattr(demo_a, "originalText")
-                                    else "मंदिर के पीछे वाली गली",
+                                    "quote": "गाड़ी मेन रोड से रोज़ जाती है, पर मंदिर के पीछे वाली गली में तीन दिन से नहीं आई।",
                                 }
                             ],
                         },
