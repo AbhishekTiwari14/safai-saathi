@@ -1,0 +1,47 @@
+[
+    {
+        "id":  "S01",
+        "split":  "dev",
+        "task":  "intake",
+        "input":  {
+                      "original":  "इंदिरा नगर में शिव मंदिर के पीछे तीन दिन से कूड़ा नहीं उठा।",
+                      "candidates":  [
+
+                                     ]
+                  },
+        "expected":  {
+                         "locality":  "इंदिरा नगर",
+                         "durationDays":  3,
+                         "possibleRelatedId":  null
+                     },
+        "review":  "Retain the direction behind the temple. Do not invent a sector."
+    },
+    {
+        "id":  "F01",
+        "split":  "dev",
+        "task":  "field",
+        "input":  {
+                      "original":  "मंदिर के पीछे वाली गली में कूड़ा नहीं उठा।",
+                      "note":  "मुख्य सड़क साफ़ है, पीछे की गली बाकी है। छोटी गाड़ी कल भेजेंगे।"
+                  },
+        "expected":  {
+                         "completion":  "partial"
+                     },
+        "review":  "Preserve the pending lane and the future tense. Do not invent a visit time."
+    },
+    {
+        "id":  "R01",
+        "split":  "dev",
+        "task":  "review",
+        "input":  {
+                      "original":  "स्कूल के पीछे गली 3 से कूड़ा नहीं उठा।",
+                      "report":  "स्कूल के सामने मुख्य सड़क से कूड़ा उठा दिया।",
+                      "photo":  null
+                  },
+        "expected":  {
+                         "hasConcern":  true,
+                         "visibility":  "unavailable"
+                     },
+        "review":  "Flag front road versus rear lane. Do not claim the lane is definitely dirty."
+    }
+]

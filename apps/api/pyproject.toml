@@ -1,0 +1,35 @@
+[project]
+name = "safai-saathi-api"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic==1.20.1",
+    "fastapi==0.168.0",
+    "google-genai==3.9.0",
+    "langgraph==1.3.3",
+    "psycopg[binary]==3.3.10",
+    "pydantic==2.14.4",
+    "pyjwt[crypto]==2.15.1",
+    "python-dotenv==1.2.4",
+    "python-multipart==0.0.34",
+    "sqlalchemy==2.1.10",
+    "supabase==2.34.1",
+    "uvicorn==0.56.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+markers = [
+    "integration: requires a separate PostgreSQL database",
+    "live: requires an explicitly confirmed free provider project",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[dependency-groups]
+dev = [
+    "httpx==0.28.1",
+    "pytest==9.2.0",
+    "ruff==0.17.7",
+]
