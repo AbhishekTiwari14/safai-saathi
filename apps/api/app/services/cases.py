@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
@@ -17,6 +17,7 @@ from app.domain.workflow import (
     DomainRuleError,
     ReportSnapshot,
     allowed_actions_for,
+    compute_due_at,
     compute_urgency,
     evaluate_transition,
     priority_sort_key,
@@ -414,6 +415,121 @@ def apply_case_action(
             event=_to_event_out(new_event),
             replayed=False,
         )
+    except Exception:
+        db.rollback()
+        raise
+
+
+MAX_DEMO_CLONES = 10
+
+
+def create_demo_case(
+    db: Session,
+    actor: ActorContext,
+    *,
+    scenario: str = "temple_lane",
+    now: datetime | None = None,
+) -> CaseDetailComplaintOut:
+    """Clone a fresh synthetic complaint in the inspector's workspace without mutating existing cases."""
+    if actor.role != "inspector":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="forbidden_role"
+        )
+    current = _utc_now(now)
+    existing_dockets = (
+        db.execute(
+            select(Complaint.docket).where(Complaint.workspace_id == actor.workspace_id)
+        )
+        .scalars()
+        .all()
+    )
+    clone_numbers: list[int] = []
+    for d in existing_dockets:
+        if d.startswith("SS-"):
+            suffix = d[3:]
+            if suffix.isdigit() and int(suffix) >= 201:
+                clone_numbers.append(int(suffix))
+    if len(clone_numbers) >= MAX_DEMO_CLONES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="demo_clone_limit_reached"
+        )
+    next_num = max(clone_numbers, default=200) + 1
+    docket = f"SS-{next_num}"
+
+    templates = {
+        "temple_lane": {
+            "resident_name": "श्रीमती सरला देवी (अभ्यास)",
+            "source": "हेल्पलाइन",
+            "locality": f"{actor.workspace_label} · विनीत खंड",
+            "landmark": "हनुमान मंदिर के पीछे वाली गली",
+            "issue": "मुख्य सड़क साफ़, मंदिर के पीछे गली छूटी",
+            "original_text": "गाड़ी मेन रोड से रोज़ जाती है, पर मंदिर के पीछे वाली गली में तीन दिन से नहीं आई।",
+            "age": timedelta(hours=23, minutes=25),
+        },
+        "overdue": {
+            "resident_name": "अमित कुमार (अभ्यास)",
+            "source": "व्हाट्सऐप",
+            "locality": f"{actor.workspace_label} · विश्वास खंड",
+            "landmark": "पानी की टंकी के पास गली 2",
+            "issue": "24 घंटे से अधिक से कचरा संग्रहण लंबित",
+            "original_text": "विश्वास खंड पानी की टंकी के पास गली 2 में दो दिन से कूड़ा गाड़ी नहीं आई।",
+            "age": timedelta(hours=26, minutes=10),
+        },
+        "missing_location": {
+            "resident_name": "अनाम नागरिक (अभ्यास)",
+            "source": "व्हाट्सऐप",
+            "locality": None,
+            "landmark": None,
+            "issue": "स्थान अधूरा — गली/मोहल्ला स्पष्ट नहीं",
+            "original_text": "हमारे घर के सामने तीन दिन से कूड़ा गाड़ी नहीं रुकी, कृपया उठवाएँ।",
+            "age": timedelta(hours=1, minutes=30),
+        },
+    }
+    tpl = templates.get(scenario, templates["temple_lane"])
+    received_at = current - tpl["age"]
+    due_at = compute_due_at(received_at)
+
+    complaint = Complaint(
+        workspace_id=actor.workspace_id,
+        docket=docket,
+        original_text=tpl["original_text"],
+        source=tpl["source"],
+        resident_name=tpl["resident_name"],
+        locality=tpl["locality"],
+        landmark=tpl["landmark"],
+        issue=tpl["issue"],
+        received_at=received_at,
+        due_at=due_at,
+        stage="NEW",
+        version=1,
+        feedback="NONE",
+        reopened_count=0,
+        updated_at=current,
+    )
+    try:
+        db.add(complaint)
+        db.flush()
+        db.add(
+            Event(
+                complaint_id=complaint.id,
+                seq=1,
+                actor_id=actor.user_id,
+                actor_name=actor.display_name,
+                action="CREATED",
+                from_stage=None,
+                to_stage="NEW",
+                reason="नया अभ्यास केस जोड़ा गया",
+                request_id=uuid.uuid4(),
+                request_hash=hashlib.sha256(
+                    f"demo:{docket}:{current.isoformat()}".encode("utf-8")
+                ).hexdigest(),
+                details={"scenario": scenario, "demoClone": True},
+                created_at=current,
+            )
+        )
+        db.commit()
+        db.refresh(complaint)
+        return _to_detail_complaint(complaint, current)
     except Exception:
         db.rollback()
         raise

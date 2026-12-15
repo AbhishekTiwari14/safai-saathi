@@ -49,6 +49,8 @@ class Settings:
     supabase_url: str
     supabase_jwt_audience: str
     database_url: str
+    supabase_secret_key: str = ""
+    evidence_bucket: str = "evidence"
     ai_enabled: bool = False
     demo_mode: bool = True
     jwks_cache_ttl_seconds: int = 300
@@ -78,6 +80,9 @@ def get_settings() -> Settings:
             env.get("SUPABASE_JWT_AUDIENCE") or "authenticated"
         ).strip(),
         database_url=(env.get("DATABASE_URL") or "").strip(),
+        supabase_secret_key=(env.get("SUPABASE_SECRET_KEY") or "").strip(),
+        evidence_bucket=(env.get("EVIDENCE_BUCKET") or "evidence").strip()
+        or "evidence",
         ai_enabled=_parse_bool(env.get("AI_ENABLED"), default=False),
         demo_mode=_parse_bool(env.get("DEMO_MODE"), default=True),
     )

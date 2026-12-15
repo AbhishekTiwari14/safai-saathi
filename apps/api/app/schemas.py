@@ -198,3 +198,17 @@ class ActionResponse(BaseModel):
     complaint: CaseDetailComplaintOut
     event: EventOut
     replayed: bool
+
+
+class EvidenceOut(BaseModel):
+    id: str
+    complaintId: str
+    kind: str
+    mediaType: str
+    byteCount: int
+    sha256: str
+    createdAt: datetime
+
+
+class DemoCaseRequest(StrictModel):
+    scenario: Literal["temple_lane", "overdue", "missing_location"] = "temple_lane"

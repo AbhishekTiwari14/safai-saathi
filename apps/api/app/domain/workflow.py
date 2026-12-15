@@ -209,7 +209,7 @@ def evaluate_transition(
             if isinstance(remaining_raw, str) and remaining_raw.strip()
             else None
         )
-        if completion == "partial" and not remaining_work:
+        if completion != "complete" and not remaining_work:
             raise DomainRuleError(422, "remaining_work_required")
         if completion == "complete" and remaining_work is not None:
             raise DomainRuleError(422, "complete_cannot_have_remaining_work")
@@ -255,7 +255,7 @@ def evaluate_transition(
             from_stage=stage,
             to_stage=to_stage,
             reason=resolution_message,
-            updates={},
+            updates={"feedback": "PENDING"},
             event_details={
                 "approvedAttempt": latest_report.attempt,
                 "resolutionMessage": resolution_message,

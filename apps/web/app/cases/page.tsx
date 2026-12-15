@@ -1,11 +1,12 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowRight,
   Clock,
   Inbox,
+  Plus,
   Search,
   CheckCircle2,
   XCircle,
@@ -15,6 +16,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { AppShellHeader } from "../../components/AppShellHeader";
 import {
+  createDemoCase,
   fetchCases,
   fetchMe,
   formatIstDateTime,
@@ -83,12 +85,14 @@ function UrgencyBadge({ item }: { item: CaseSummary }) {
 
 function CasesDashboardContent() {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const searchParams = useSearchParams();
   const stageParam = (searchParams.get("stage") ?? "OPEN").toUpperCase();
   const queryParam = searchParams.get("q") ?? "";
 
   const [searchInput, setSearchInput] = useState(queryParam);
   const [signingOut, setSigningOut] = useState(false);
+  const [demoNotice, setDemoNotice] = useState<string | null>(null);
 
   const { sessionState, refreshAccessToken, signOut } = useAuthSession();
   const token = sessionState.kind === "ready" ? sessionState.accessToken : "";
@@ -104,6 +108,18 @@ function CasesDashboardContent() {
     queryFn: ({ signal }) =>
       fetchCases(token, { stage: stageParam, q: queryParam }, signal),
     enabled: Boolean(token) && meQuery.isSuccess,
+  });
+
+  const addDemoMutation = useMutation({
+    mutationFn: () => createDemoCase(token, "temple_lane"),
+    onSuccess: async (created) => {
+      setDemoNotice(null);
+      await queryClient.invalidateQueries({ queryKey: ["cases"] });
+      router.push(`/cases/${created.id}`);
+    },
+    onError: (err) => {
+      setDemoNotice(mapApiErrorToHindi(err).message);
+    },
   });
 
   useEffect(() => {
@@ -234,27 +250,49 @@ function CasesDashboardContent() {
         <div
           role="group"
           aria-label="स्थिति फ़िल्टर"
-          className="mt-3.5 flex flex-wrap gap-2"
+          className="mt-3.5 flex flex-wrap items-center justify-between gap-2"
         >
-          {STAGE_FILTERS.map((f) => {
-            const active = stageParam === f.value;
-            return (
-              <button
-                key={f.value}
-                type="button"
-                aria-pressed={active}
-                onClick={() => updateFilters(f.value, searchInput)}
-                className={`min-h-10 rounded-full px-3.5 py-1.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-900 ${
-                  active
-                    ? "bg-emerald-800 text-white"
-                    : "border border-emerald-900/20 bg-emerald-50/40 text-emerald-950 hover:bg-emerald-100/70"
-                }`}
-              >
-                {f.label}
-              </button>
-            );
-          })}
+          <div className="flex flex-wrap gap-2">
+            {STAGE_FILTERS.map((f) => {
+              const active = stageParam === f.value;
+              return (
+                <button
+                  key={f.value}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => updateFilters(f.value, searchInput)}
+                  className={`min-h-10 rounded-full px-3.5 py-1.5 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-900 ${
+                    active
+                      ? "bg-emerald-800 text-white"
+                      : "border border-emerald-900/20 bg-emerald-50/40 text-emerald-950 hover:bg-emerald-100/70"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+          {meQuery.data?.role === "inspector" ? (
+            <button
+              type="button"
+              disabled={addDemoMutation.isPending}
+              onClick={() => void addDemoMutation.mutate()}
+              className="inline-flex min-h-10 items-center gap-1.5 rounded-md border border-emerald-800/40 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-950 transition hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>
+                {addDemoMutation.isPending
+                  ? "नया केस जुड़ रहा है..."
+                  : "नया अभ्यास केस जोड़ें"}
+              </span>
+            </button>
+          ) : null}
         </div>
+        {demoNotice ? (
+          <p role="alert" className="mt-2.5 text-sm font-medium text-red-900">
+            {demoNotice}
+          </p>
+        ) : null}
 
         <div className="mt-5">
           {isLoading ? (

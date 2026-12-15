@@ -8,6 +8,8 @@ export type Stage =
 
 export type UrgencyBucket = "OVERDUE" | "DUE_SOON" | "NORMAL" | "CLOSED";
 
+export type CompletionStatus = "complete" | "partial" | "unknown";
+
 export type RejectReasonCode =
   | "OUT_OF_SCOPE"
   | "UNVERIFIABLE_LOCATION"
@@ -73,7 +75,7 @@ export interface ReportItem {
   attempt: number;
   originalNote: string;
   confirmedSummary: string;
-  completion: string;
+  completion: CompletionStatus | string;
   remainingWork: string | null;
   evidenceId: string | null;
   submittedBy: string;
@@ -102,6 +104,16 @@ export interface CaseDetailResponse {
   allowedActions: string[];
 }
 
+export interface EvidenceOut {
+  id: string;
+  complaintId: string;
+  kind: string;
+  mediaType: string;
+  byteCount: number;
+  sha256: string;
+  createdAt: string;
+}
+
 export type CaseActionBody =
   | {
       requestId: string;
@@ -128,8 +140,38 @@ export type CaseActionBody =
   | {
       requestId: string;
       expectedVersion: number;
+      action: "SUBMIT_REPORT";
+      payload: {
+        originalNote: string;
+        confirmedSummary: string;
+        completion: CompletionStatus;
+        remainingWork?: string | null;
+        evidenceId: string;
+      };
+    }
+  | {
+      requestId: string;
+      expectedVersion: number;
+      action: "RETURN";
+      payload: { reason: string; nextAction: string };
+    }
+  | {
+      requestId: string;
+      expectedVersion: number;
+      action: "APPROVE";
+      payload: { confirmedComplete: boolean; resolutionMessage: string };
+    }
+  | {
+      requestId: string;
+      expectedVersion: number;
       action: "REJECT";
       payload: { reasonCode: RejectReasonCode; explanation: string };
+    }
+  | {
+      requestId: string;
+      expectedVersion: number;
+      action: "REOPEN";
+      payload: { reason: string; disputedFeedback: string };
     };
 
 export interface ActionResponse {
@@ -156,6 +198,19 @@ export function getApiBaseUrl(): string {
     .replace(/\/+$/, "");
 }
 
+async function parseErrorResponse(response: Response): Promise<never> {
+  let code = `http_${response.status}`;
+  try {
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === "string" && body.detail) {
+      code = body.detail;
+    }
+  } catch {
+    // Ignore non-JSON error responses.
+  }
+  throw new ApiError(response.status, code);
+}
+
 async function requestJson<T>(
   path: string,
   accessToken: string,
@@ -177,18 +232,8 @@ async function requestJson<T>(
   }
 
   if (!response.ok) {
-    let code = `http_${response.status}`;
-    try {
-      const body = (await response.json()) as { detail?: unknown };
-      if (typeof body.detail === "string" && body.detail) {
-        code = body.detail;
-      }
-    } catch {
-      // Ignore non-JSON error responses.
-    }
-    throw new ApiError(response.status, code);
+    return parseErrorResponse(response);
   }
-
   return (await response.json()) as T;
 }
 
@@ -245,6 +290,74 @@ export async function postCaseAction(
   });
 }
 
+export async function uploadEvidence(
+  accessToken: string,
+  caseId: string,
+  file: File,
+  kind: "field" | "intake" = "field",
+): Promise<EvidenceOut> {
+  const baseUrl = getApiBaseUrl();
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("kind", kind);
+
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}/v1/cases/${caseId}/evidence`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: formData,
+      cache: "no-store",
+    });
+  } catch {
+    throw new ApiError(0, "backend_unavailable");
+  }
+  if (!response.ok) {
+    return parseErrorResponse(response);
+  }
+  return (await response.json()) as EvidenceOut;
+}
+
+export async function fetchEvidenceBlob(
+  accessToken: string,
+  caseId: string,
+  evidenceId: string,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const baseUrl = getApiBaseUrl();
+  let response: Response;
+  try {
+    response = await fetch(
+      `${baseUrl}/v1/cases/${caseId}/evidence/${evidenceId}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+        signal,
+      },
+    );
+  } catch {
+    throw new ApiError(0, "backend_unavailable");
+  }
+  if (!response.ok) {
+    return parseErrorResponse(response);
+  }
+  return response.blob();
+}
+
+export async function createDemoCase(
+  accessToken: string,
+  scenario: "temple_lane" | "overdue" | "missing_location" = "temple_lane",
+): Promise<CaseDetailComplaint> {
+  return requestJson<CaseDetailComplaint>("/v1/demo/cases", accessToken, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ scenario }),
+  });
+}
+
 export function formatRoleLabel(role: string): string {
   if (role === "inspector") {
     return "सफाई निरीक्षक";
@@ -265,6 +378,29 @@ export function formatStageLabel(stage: string): string {
     REJECTED: "अस्वीकृत",
   };
   return labels[stage] ?? stage;
+}
+
+export function formatCompletionLabel(completion: string): string {
+  if (completion === "complete") {
+    return "पूरा हुआ";
+  }
+  if (completion === "partial") {
+    return "आंशिक पूरा (कुछ बाकी)";
+  }
+  if (completion === "unknown") {
+    return "नहीं हुआ / अस्पष्ट";
+  }
+  return completion;
+}
+
+export function formatFeedbackLabel(feedback: string): string {
+  const labels: Record<string, string> = {
+    NONE: "कोई प्रतिक्रिया नहीं",
+    PENDING: "नागरिक पुष्टि लंबित",
+    CONFIRMED: "नागरिक ने पुष्टि की",
+    DISPUTED: "नागरिक असहमत — पुनः खोली गई",
+  };
+  return labels[feedback] ?? feedback;
 }
 
 export function formatActionLabel(action: string): string {
@@ -368,8 +504,7 @@ export function mapApiErrorToHindi(error: unknown): {
     }
     if (error.status === 403) {
       return {
-        message:
-          "इस खाते के लिए यह कार्रवाई या कार्यक्षेत्र अनुमत नहीं है।",
+        message: "इस खाते के लिए यह कार्रवाई या कार्यक्षेत्र अनुमत नहीं है।",
         needsLogin: false,
         retryable: false,
         conflict: false,
@@ -384,6 +519,14 @@ export function mapApiErrorToHindi(error: unknown): {
       };
     }
     if (error.status === 409) {
+      if (error.code === "demo_clone_limit_reached") {
+        return {
+          message: "अभ्यास के लिए अधिकतम नए केस पहले से जुड़े हुए हैं।",
+          needsLogin: false,
+          retryable: false,
+          conflict: false,
+        };
+      }
       return {
         message:
           "यह शिकायत किसी अन्य कार्रवाई से अपडेट हो चुकी है। नया विवरण लोड कर दिया गया है—कृपया दोबारा जाँच कर पुष्टि करें।",
@@ -393,8 +536,20 @@ export function mapApiErrorToHindi(error: unknown): {
       };
     }
     if (error.status === 422) {
+      const codeMessages: Record<string, string> = {
+        image_too_large: "फ़ोटो का आकार 2 MB से अधिक है। कृपया छोटी फ़ोटो चुनें।",
+        unsupported_image_format: "केवल JPEG, PNG या WebP फ़ोटो ही स्वीकार हैं।",
+        corrupt_or_invalid_image: "यह फ़ाइल सही छवि नहीं है या खराब है। कृपया दूसरी फ़ोटो चुनें।",
+        invalid_image_dimensions: "फ़ोटो का आकार बहुत छोटा या बहुत बड़ा है (कम से कम 120×120 px)।",
+        incomplete_report_cannot_approve:
+          "अधूरा कार्य वाली रिपोर्ट स्वीकृत नहीं की जा सकती—कृपया फिर से काम के लिए भेजें।",
+        remaining_work_required: "अधूरे या अस्पष्ट काम के लिए बाकी काम लिखना अनिवार्य है।",
+        evidence_required: "रिपोर्ट भेजने से पहले फ़ोटो अपलोड करना अनिवार्य है।",
+      };
       return {
-        message: "दर्ज किया गया विवरण अधूरा या अमान्य है। कृपया सभी आवश्यक खाने भरें।",
+        message:
+          codeMessages[error.code] ??
+          "दर्ज किया गया विवरण अधूरा या अमान्य है। कृपया सभी आवश्यक खाने भरें।",
         needsLogin: false,
         retryable: false,
         conflict: false,

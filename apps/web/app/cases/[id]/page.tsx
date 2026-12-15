@@ -15,12 +15,17 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AppShellHeader } from "../../../components/AppShellHeader";
+import { FieldReportPanel } from "../../../components/FieldReportPanel";
+import { PrivateEvidenceImage } from "../../../components/PrivateEvidenceImage";
+import { ReopenPanel } from "../../../components/ReopenPanel";
+import { ReviewDecisionPanel } from "../../../components/ReviewDecisionPanel";
 import {
   type CaseActionBody,
-  type CaseDetailResponse,
   fetchCaseDetail,
   fetchMe,
   formatActionLabel,
+  formatCompletionLabel,
+  formatFeedbackLabel,
   formatIstDateTime,
   formatRejectReasonLabel,
   formatRemainingTimeHindi,
@@ -131,10 +136,9 @@ export default function CaseDetailPage() {
     },
   });
 
-  function submitAction(detail: CaseDetailResponse, body: CaseActionBody) {
+  function submitAction(body: CaseActionBody) {
     setFeedbackBanner(null);
     actionMutation.mutate(body);
-    void detail;
   }
 
   async function handleSignOut() {
@@ -153,6 +157,8 @@ export default function CaseDetailPage() {
   const canRequestInfo = Boolean(detail?.allowedActions.includes("REQUEST_INFO"));
   const canAddInfo = Boolean(detail?.allowedActions.includes("ADD_INFO"));
   const canReject = Boolean(detail?.allowedActions.includes("REJECT"));
+  const canSubmitReport = Boolean(detail?.allowedActions.includes("SUBMIT_REPORT"));
+  const canReopen = Boolean(detail?.allowedActions.includes("REOPEN"));
 
   const loadError =
     sessionState.kind === "error"
@@ -221,6 +227,11 @@ export default function CaseDetailPage() {
                   <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-950">
                     {formatStageLabel(complaint.stage)}
                   </span>
+                  {complaint.reopenedCount > 0 ? (
+                    <span className="rounded-full bg-purple-100 px-2.5 py-1 text-xs font-semibold text-purple-950">
+                      पुनः खुली ({complaint.reopenedCount})
+                    </span>
+                  ) : null}
                   <span className="text-xs text-emerald-950/65">
                     संस्करण {complaint.version}
                   </span>
@@ -259,7 +270,8 @@ export default function CaseDetailPage() {
                   प्राप्त: {formatIstDateTime(complaint.receivedAt)}
                 </p>
                 <p className="mt-1 text-xs text-emerald-950/75">
-                  24-घंटे की समय-सीमा: {formatIstDateTime(complaint.dueAt)}
+                  24-घंटे की समय-सीमा: {formatIstDateTime(complaint.dueAt)} ·
+                  प्रतिक्रिया: {formatFeedbackLabel(complaint.feedback)}
                 </p>
               </div>
 
@@ -306,26 +318,39 @@ export default function CaseDetailPage() {
                 <h2 className="text-base font-bold text-emerald-950">
                   दर्ज फील्ड रिपोर्ट ({detail.reports.length})
                 </h2>
-                <ul className="mt-3 space-y-3">
+                <ul className="mt-3 space-y-4">
                   {detail.reports.map((rep) => (
                     <li
                       key={rep.id}
-                      className="rounded border border-emerald-900/15 bg-emerald-50/30 p-3.5 text-sm"
+                      className="space-y-2.5 rounded border border-emerald-900/15 bg-emerald-50/30 p-3.5 text-sm"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-emerald-950">
-                        <span>प्रयास #{rep.attempt}</span>
-                        <span>स्थिति: {rep.completion}</span>
+                        <span>
+                          प्रयास #{rep.attempt} · {formatIstDateTime(rep.submittedAt)}
+                        </span>
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-xs font-bold">
+                          {formatCompletionLabel(rep.completion)}
+                        </span>
                       </div>
-                      <p className="mt-1.5 text-emerald-950">
-                        <strong>मूल नोट:</strong> {rep.originalNote}
+                      <p className="text-emerald-950">
+                        <strong>मूल फील्ड टिप्पणी:</strong> {rep.originalNote}
                       </p>
-                      <p className="mt-1 text-emerald-950/85">
-                        <strong>सारांश:</strong> {rep.confirmedSummary}
+                      <p className="text-emerald-950/85">
+                        <strong>पुष्ट सारांश:</strong> {rep.confirmedSummary}
                       </p>
                       {rep.remainingWork ? (
-                        <p className="mt-1 text-red-900">
+                        <p className="text-red-900">
                           <strong>बाकी काम:</strong> {rep.remainingWork}
                         </p>
+                      ) : null}
+                      {rep.evidenceId ? (
+                        <PrivateEvidenceImage
+                          accessToken={token}
+                          caseId={complaint.id}
+                          evidenceId={rep.evidenceId}
+                          alt={`प्रयास ${rep.attempt} की साक्ष्य फ़ोटो`}
+                          caption={`प्रयास #${rep.attempt} की साक्ष्य फ़ोटो`}
+                        />
                       ) : null}
                     </li>
                   ))}
@@ -367,7 +392,11 @@ export default function CaseDetailPage() {
           <aside className="lg:col-span-5">
             <section className="rounded-md bg-white p-4 shadow-sm sm:p-6">
               <h2 className="text-lg font-bold text-emerald-950">
-                निरीक्षक कार्रवाई
+                {complaint.stage === "FIELD"
+                  ? "फील्ड रिपोर्ट दर्ज करें"
+                  : complaint.stage === "REVIEW"
+                    ? "निस्तारण की समीक्षा"
+                    : "निरीक्षक कार्रवाई"}
               </h2>
 
               {feedbackBanner ? (
@@ -393,11 +422,20 @@ export default function CaseDetailPage() {
                 </div>
               ) : null}
 
-              {!isInspector ? (
+              {complaint.stage === "FIELD" && canSubmitReport ? (
+                <FieldReportPanel
+                  key={`${complaint.id}:${complaint.version}`}
+                  accessToken={token}
+                  detail={detail}
+                  isSubmitting={actionMutation.isPending}
+                  onSubmitReport={submitAction}
+                />
+              ) : !isInspector ? (
                 <p className="mt-3 rounded border border-emerald-900/15 bg-stone-50 p-3 text-sm text-emerald-950">
                   निर्णय लेने का अधिकार केवल सफाई निरीक्षक को है।
                 </p>
-              ) : complaint.stage === "NEW" && (canVerify || canRequestInfo || canReject) ? (
+              ) : complaint.stage === "NEW" &&
+                (canVerify || canRequestInfo || canReject) ? (
                 <div className="mt-4 space-y-4">
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:grid-cols-1">
                     {canVerify ? (
@@ -452,7 +490,7 @@ export default function CaseDetailPage() {
                         if (!verifyConfirmed) {
                           return;
                         }
-                        submitAction(detail, {
+                        submitAction({
                           requestId: crypto.randomUUID(),
                           expectedVersion: complaint.version,
                           action: "VERIFY",
@@ -543,7 +581,7 @@ export default function CaseDetailPage() {
                       className="space-y-3.5 border-t border-emerald-950/10 pt-3.5"
                       onSubmit={(e) => {
                         e.preventDefault();
-                        submitAction(detail, {
+                        submitAction({
                           requestId: crypto.randomUUID(),
                           expectedVersion: complaint.version,
                           action: "REQUEST_INFO",
@@ -592,7 +630,7 @@ export default function CaseDetailPage() {
                         if (!rejectConfirmed) {
                           return;
                         }
-                        submitAction(detail, {
+                        submitAction({
                           requestId: crypto.randomUUID(),
                           expectedVersion: complaint.version,
                           action: "REJECT",
@@ -675,7 +713,7 @@ export default function CaseDetailPage() {
                   className="mt-4 space-y-3.5"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    submitAction(detail, {
+                    submitAction({
                       requestId: crypto.randomUUID(),
                       expectedVersion: complaint.version,
                       action: "ADD_INFO",
@@ -745,6 +783,21 @@ export default function CaseDetailPage() {
                       : "जानकारी जोड़ें और पुनः जाँच में लाएँ"}
                   </button>
                 </form>
+              ) : complaint.stage === "REVIEW" ? (
+                <ReviewDecisionPanel
+                  key={`${complaint.id}:${complaint.version}`}
+                  accessToken={token}
+                  detail={detail}
+                  isSubmitting={actionMutation.isPending}
+                  onSubmitDecision={submitAction}
+                />
+              ) : complaint.stage === "RESOLVED" && canReopen ? (
+                <ReopenPanel
+                  key={`${complaint.id}:${complaint.version}`}
+                  detail={detail}
+                  isSubmitting={actionMutation.isPending}
+                  onReopen={submitAction}
+                />
               ) : (
                 <div className="mt-4 rounded-md border border-emerald-900/15 bg-emerald-50/40 p-4 text-sm leading-relaxed text-emerald-950">
                   <div className="flex items-start gap-2">
@@ -754,9 +807,8 @@ export default function CaseDetailPage() {
                     />
                     <p>
                       वर्तमान अवस्था:{" "}
-                      <strong>{formatStageLabel(complaint.stage)}</strong>। फ़ील्ड
-                      फ़ोटो अपलोड और निस्तारण समीक्षा स्क्रीन अगले चरण (P4) में
-                      उपलब्ध होगी।
+                      <strong>{formatStageLabel(complaint.stage)}</strong>। इस
+                      अवस्था में कोई लंबित कार्रवाई शेष नहीं है।
                     </p>
                   </div>
                 </div>

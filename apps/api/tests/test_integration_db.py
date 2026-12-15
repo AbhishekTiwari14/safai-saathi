@@ -18,8 +18,23 @@ from alembic import command
 from app.auth import ActorContext, AuthError, resolve_actor
 from app.db import create_migration_engine, create_runtime_engine
 from app.models import Membership, Workspace
-from app.schemas import VerifyCommand, VerifyPayload
-from app.services.cases import apply_case_action, list_cases
+from app.schemas import (
+    ApproveCommand,
+    ApprovePayload,
+    ReturnCommand,
+    ReturnPayload,
+    SubmitReportCommand,
+    SubmitReportPayload,
+    VerifyCommand,
+    VerifyPayload,
+)
+from app.services.cases import (
+    apply_case_action,
+    create_demo_case,
+    get_case_detail,
+    list_cases,
+)
+from app.services.evidence import upload_case_evidence
 from scripts.seed_demo import seed_workspace
 
 API_ROOT = Path(__file__).resolve().parents[1]
@@ -148,6 +163,122 @@ def test_alembic_migrations_seed_and_competing_actions_against_postgres():
         with ThreadPoolExecutor(max_workers=2) as pool:
             statuses = sorted(pool.map(_attempt_verify, (1, 2)))
         assert statuses == [200, 409]
+
+        # Full P4 evidence + return + second report + approval persistence against real Postgres.
+        import io
+
+        from PIL import Image
+
+        class _MemStorage:
+            def __init__(self) -> None:
+                self.data: dict[str, bytes] = {}
+
+            def upload_object(self, object_path: str, data: bytes, _ct: str) -> None:
+                self.data[object_path] = data
+
+            def download_object(self, object_path: str) -> tuple[bytes, str]:
+                return self.data[object_path], "image/jpeg"
+
+            def delete_object(self, object_path: str) -> None:
+                self.data.pop(object_path, None)
+
+        img_buf = io.BytesIO()
+        Image.new("RGB", (200, 200), (10, 100, 50)).save(img_buf, format="JPEG")
+        sample_jpg = img_buf.getvalue()
+        mem_storage = _MemStorage()
+
+        with Session(runtime_engine) as s:
+            actor = ActorContext(
+                user_id=uid_a,
+                workspace_id=actor_a.workspace_id,
+                workspace_label=actor_a.workspace_label,
+                role="inspector",
+                display_name="Inspector A",
+            )
+            demo_case = create_demo_case(s, actor, scenario="temple_lane")
+            cid = uuid.UUID(demo_case.id)
+            apply_case_action(
+                s,
+                actor,
+                cid,
+                VerifyCommand(
+                    requestId=uuid.uuid4(),
+                    expectedVersion=1,
+                    action="VERIFY",
+                    payload=VerifyPayload(
+                        locality="Ward A",
+                        landmark="Behind temple",
+                        issue="Missed pickup",
+                    ),
+                ),
+            )
+            ev1 = upload_case_evidence(s, mem_storage, actor, cid, raw_bytes=sample_jpg)
+            apply_case_action(
+                s,
+                actor,
+                cid,
+                SubmitReportCommand(
+                    requestId=uuid.uuid4(),
+                    expectedVersion=2,
+                    action="SUBMIT_REPORT",
+                    payload=SubmitReportPayload(
+                        originalNote="Main road clean, lane pending",
+                        confirmedSummary="Partial cleanup",
+                        completion="partial",
+                        remainingWork="Clean behind temple",
+                        evidenceId=uuid.UUID(ev1.id),
+                    ),
+                ),
+            )
+            apply_case_action(
+                s,
+                actor,
+                cid,
+                ReturnCommand(
+                    requestId=uuid.uuid4(),
+                    expectedVersion=3,
+                    action="RETURN",
+                    payload=ReturnPayload(
+                        reason="Lane still pending",
+                        nextAction="Clean back lane and attach photo",
+                    ),
+                ),
+            )
+            ev2 = upload_case_evidence(s, mem_storage, actor, cid, raw_bytes=sample_jpg)
+            apply_case_action(
+                s,
+                actor,
+                cid,
+                SubmitReportCommand(
+                    requestId=uuid.uuid4(),
+                    expectedVersion=4,
+                    action="SUBMIT_REPORT",
+                    payload=SubmitReportPayload(
+                        originalNote="Back lane cleaned completely",
+                        confirmedSummary="Lane cleaned",
+                        completion="complete",
+                        evidenceId=uuid.UUID(ev2.id),
+                    ),
+                ),
+            )
+            approved = apply_case_action(
+                s,
+                actor,
+                cid,
+                ApproveCommand(
+                    requestId=uuid.uuid4(),
+                    expectedVersion=5,
+                    action="APPROVE",
+                    payload=ApprovePayload(
+                        confirmedComplete=True,
+                        resolutionMessage="Lane cleaned and verified.",
+                    ),
+                ),
+            )
+            assert approved.complaint.stage == "RESOLVED"
+            detail = get_case_detail(s, actor, cid)
+            assert len(detail.reports) == 2
+            assert len(detail.events) == 6
     finally:
         mig_engine.dispose()
         runtime_engine.dispose()

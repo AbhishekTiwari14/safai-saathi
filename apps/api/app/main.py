@@ -6,7 +6,18 @@ import uuid
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
@@ -24,10 +35,24 @@ from app.graph_smoke import run_smoke
 from app.schemas import (
     ActionCommand,
     ActionResponse,
+    CaseDetailComplaintOut,
     CaseDetailResponse,
     CaseListResponse,
+    DemoCaseRequest,
+    EvidenceOut,
 )
-from app.services.cases import apply_case_action, get_case_detail, list_cases
+from app.services.cases import (
+    apply_case_action,
+    create_demo_case,
+    get_case_detail,
+    list_cases,
+)
+from app.services.evidence import (
+    MAX_UPLOAD_BYTES,
+    fetch_case_evidence_bytes,
+    upload_case_evidence,
+)
+from app.storage import EvidenceStorage, SupabaseStorageClient
 
 
 class WorkspaceSummary(BaseModel):
@@ -47,6 +72,7 @@ def create_app(
     *,
     session_factory: sessionmaker[Session] | None = None,
     jwks_provider: JWKSProvider | None = None,
+    storage_client: EvidenceStorage | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     owns_engine = session_factory is None
@@ -64,6 +90,11 @@ def create_app(
         resolved_settings.jwks_url,
         ttl_seconds=resolved_settings.jwks_cache_ttl_seconds,
     )
+    resolved_storage = storage_client or SupabaseStorageClient(
+        supabase_url=resolved_settings.supabase_url,
+        secret_key=resolved_settings.supabase_secret_key,
+        bucket=resolved_settings.evidence_bucket,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -77,6 +108,7 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.session_factory = resolved_factory
     application.state.jwks_provider = resolved_jwks
+    application.state.storage_client = resolved_storage
 
     allowed_origins = resolved_settings.allowed_origins
     if allowed_origins:
@@ -165,6 +197,76 @@ def create_app(
     ) -> ActionResponse:
         response.headers["Cache-Control"] = "no-store"
         return apply_case_action(db, actor, case_id, command)
+
+    @application.post("/v1/cases/{case_id}/evidence", response_model=EvidenceOut)
+    async def post_case_evidence(
+        case_id: uuid.UUID,
+        response: Response,
+        file: UploadFile = File(...),
+        kind: str = Form(default="field"),
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> EvidenceOut:
+        response.headers["Cache-Control"] = "no-store"
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await file.read(64 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_UPLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="image_too_large",
+                )
+            chunks.append(chunk)
+        return upload_case_evidence(
+            db,
+            application.state.storage_client,
+            actor,
+            case_id,
+            raw_bytes=b"".join(chunks),
+            kind=kind,
+        )
+
+    @application.get("/v1/cases/{case_id}/evidence/{evidence_id}")
+    def get_case_evidence(
+        case_id: uuid.UUID,
+        evidence_id: uuid.UUID,
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> Response:
+        data, media_type = fetch_case_evidence_bytes(
+            db,
+            application.state.storage_client,
+            actor,
+            case_id,
+            evidence_id,
+        )
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @application.post("/v1/demo/cases", response_model=CaseDetailComplaintOut)
+    def post_demo_case(
+        response: Response,
+        body: DemoCaseRequest | None = None,
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> CaseDetailComplaintOut:
+        if not application.state.settings.demo_mode:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="demo_mode_disabled"
+            )
+        response.headers["Cache-Control"] = "no-store"
+        req = body or DemoCaseRequest()
+        return create_demo_case(db, actor, scenario=req.scenario)
 
     return application
 

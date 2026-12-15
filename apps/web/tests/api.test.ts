@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   ApiError,
+  createDemoCase,
   fetchCaseDetail,
   fetchCases,
   fetchMe,
   formatActionLabel,
+  formatCompletionLabel,
+  formatFeedbackLabel,
   formatIstDateTime,
   formatRemainingTimeHindi,
   formatRoleLabel,
@@ -12,6 +15,7 @@ import {
   mapApiErrorToHindi,
   mapLoginErrorToHindi,
   postCaseAction,
+  uploadEvidence,
 } from "../lib/api";
 
 afterEach(() => {
@@ -147,5 +151,47 @@ describe("API client and Hindi formatters", () => {
     expect(mapApiErrorToHindi(new ApiError(0, "backend_unavailable"))).toMatchObject({
       retryable: true,
     });
+    expect(formatCompletionLabel("partial")).toContain("आंशिक");
+    expect(formatFeedbackLabel("DISPUTED")).toContain("असहमत");
+    expect(mapApiErrorToHindi(new ApiError(422, "image_too_large")).message).toContain(
+      "2 MB",
+    );
+    expect(
+      mapApiErrorToHindi(new ApiError(422, "incomplete_report_cannot_approve")).message,
+    ).toContain("स्वीकृत नहीं");
+  });
+
+  test("uploadEvidence and createDemoCase send bearer token and parse JSON", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: "ev-1",
+            complaintId: "c-1",
+            kind: "field",
+            mediaType: "image/jpeg",
+            byteCount: 12000,
+            sha256: "abc",
+            createdAt: "2026-12-15T12:00:00Z",
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: "c-201", docket: "SS-201" }), {
+          status: 200,
+        }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const file = new File([new Uint8Array([1, 2, 3])], "lane.jpg", {
+      type: "image/jpeg",
+    });
+    const ev = await uploadEvidence("tok-1", "c-1", file, "field");
+    expect(ev.id).toBe("ev-1");
+
+    const demo = await createDemoCase("tok-1", "temple_lane");
+    expect(demo.docket).toBe("SS-201");
   });
 });
