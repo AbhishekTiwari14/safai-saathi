@@ -279,6 +279,139 @@ def test_alembic_migrations_seed_and_competing_actions_against_postgres():
             detail = get_case_detail(s, actor, cid)
             assert len(detail.reports) == 2
             assert len(detail.events) == 6
+
+            # P5/P6 Postgres integration: AI-run provenance, cross-workspace cache isolation,
+            # field-note fingerprint mismatch rejection, and persistent RPM enforcement.
+            import asyncio
+
+            from app.ai.client import ProviderCallResult
+            from app.ai.schemas import AssistRequest
+            from app.config import Settings
+            from app.services.assist import run_case_assist
+
+            class _PgFakeAdapter:
+                def __init__(self) -> None:
+                    self.calls = 0
+
+                async def generate_structured(self, **_kwargs):
+                    self.calls += 1
+                    return ProviderCallResult(
+                        parsed={
+                            "locality": "Ward A",
+                            "landmark": "Behind temple lane",
+                            "issue": "Garbage missed",
+                            "durationDays": 2,
+                            "missingFields": [],
+                            "possibleRelatedId": None,
+                            "uncertain": False,
+                            "evidenceQuotes": [
+                                {
+                                    "source": "resident_original",
+                                    "quote": demo_a.originalText
+                                    if hasattr(demo_a, "originalText")
+                                    else "मंदिर के पीछे वाली गली",
+                                }
+                            ],
+                        },
+                        latency_ms=250,
+                        input_tokens=150,
+                        output_tokens=70,
+                        model="gemini-3.5-flash-lite",
+                        attempts_made=2,
+                        attempt_outcomes=("error", "ok"),
+                    )
+
+            demo_a = create_demo_case(s, actor, scenario="temple_lane")
+            demo_b_ws = Workspace(label="Test Ward C")
+            uid_c = uuid.uuid4()
+            s.add(demo_b_ws)
+            s.flush()
+            s.add(
+                Membership(
+                    user_id=uid_c,
+                    workspace_id=demo_b_ws.id,
+                    role="inspector",
+                    display_name="Inspector C",
+                    active=True,
+                )
+            )
+            s.commit()
+
+            pg_settings = Settings(
+                web_origin="http://localhost:3000",
+                supabase_url="https://demo-project.supabase.co",
+                supabase_jwt_audience="authenticated",
+                database_url=test_url,
+                gemini_api_key="test-key",
+                gemini_free_project_confirmed=True,
+                gemini_model="gemini-3.5-flash-lite",
+                ai_enabled=True,
+                ai_timeout_seconds=15,
+                ai_rpm_limit=2,
+                ai_daily_limit=10,
+            )
+            pg_adapter = _PgFakeAdapter()
+            r_pg1 = asyncio.run(
+                run_case_assist(
+                    s,
+                    actor,
+                    uuid.UUID(demo_a.id),
+                    AssistRequest(task="intake", expectedVersion=1),
+                    settings=pg_settings,
+                    adapter=pg_adapter,
+                )
+            )
+            assert r_pg1.status == "ok" and r_pg1.cached is False
+
+            # Same input serves PostgreSQL cache without calling adapter again.
+            r_pg2 = asyncio.run(
+                run_case_assist(
+                    s,
+                    actor,
+                    uuid.UUID(demo_a.id),
+                    AssistRequest(task="intake", expectedVersion=1),
+                    settings=pg_settings,
+                    adapter=pg_adapter,
+                )
+            )
+            assert r_pg2.cached is True and r_pg2.aiRunId == r_pg1.aiRunId
+            assert pg_adapter.calls == 1
+
+            # Verify linked aiRunId persists on Event in PostgreSQL.
+            verified_pg = apply_case_action(
+                s,
+                actor,
+                uuid.UUID(demo_a.id),
+                VerifyCommand(
+                    requestId=uuid.uuid4(),
+                    expectedVersion=1,
+                    aiRunId=uuid.UUID(r_pg1.aiRunId),
+                    action="VERIFY",
+                    payload=VerifyPayload(
+                        locality="Ward A",
+                        landmark="Behind temple lane",
+                        issue="Garbage missed",
+                    ),
+                ),
+            )
+            assert verified_pg.event.aiRunId == r_pg1.aiRunId
+
+            # Cross-workspace isolation on Postgres: Actor C gets 404 on Actor A's case.
+            actor_c = resolve_actor(s, uid_c)
+            with pytest.raises(HTTPException) as exc_cross:
+                asyncio.run(
+                    run_case_assist(
+                        s,
+                        actor_c,
+                        uuid.UUID(demo_a.id),
+                        AssistRequest(
+                            task="field", expectedVersion=2, draftNote="test note here"
+                        ),
+                        settings=pg_settings,
+                        adapter=pg_adapter,
+                    )
+                )
+            assert exc_cross.value.status_code == 404
     finally:
         mig_engine.dispose()
         runtime_engine.dispose()

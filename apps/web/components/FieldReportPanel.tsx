@@ -3,14 +3,18 @@
 import { Camera, CheckCircle2, RotateCcw, Upload } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
 import {
+  type AssistResponse,
   type CaseActionBody,
   type CaseDetailResponse,
   type CompletionStatus,
   type EvidenceOut,
+  type FieldAssistResult,
   mapApiErrorToHindi,
+  postCaseAssist,
   uploadEvidence,
 } from "../lib/api";
 import { compressEvidenceImage } from "../lib/imageCompression";
+import { AiAssistContainer } from "./AiAssistPanel";
 import { PrivateEvidenceImage } from "./PrivateEvidenceImage";
 
 interface FieldReportPanelProps {
@@ -33,6 +37,21 @@ export function FieldReportPanel({
   const [confirmedSummary, setConfirmedSummary] = useState("");
   const [completion, setCompletion] = useState<CompletionStatus | "">("");
   const [remainingWork, setRemainingWork] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
+
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiState, setAiState] = useState<{
+    noteSnapshot: string;
+    response: AssistResponse;
+  } | null>(null);
+  const [aiStaleNotice, setAiStaleNotice] = useState(false);
+  const [acceptedAiRun, setAcceptedAiRun] = useState<{
+    id: string;
+    noteSnapshot: string;
+    completion: CompletionStatus;
+    summary: string;
+  } | null>(null);
 
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -97,6 +116,68 @@ export function FieldReportPanel({
   }
 
   const needsRemainingWork = completion === "partial" || completion === "unknown";
+  const normalizedCurrentNote = originalNote.trim().replace(/\s+/g, " ");
+  const activeAiResponse =
+    aiState && aiState.noteSnapshot === normalizedCurrentNote ? aiState.response : null;
+  const activeFieldResult =
+    activeAiResponse?.result && "completion" in activeAiResponse.result
+      ? (activeAiResponse.result as FieldAssistResult)
+      : null;
+  const activeAcceptedRun =
+    acceptedAiRun && acceptedAiRun.noteSnapshot === normalizedCurrentNote
+      ? acceptedAiRun
+      : null;
+  const hasFieldAiOverride = Boolean(
+    activeAcceptedRun &&
+      (completion !== activeAcceptedRun.completion ||
+        confirmedSummary.trim().replace(/\s+/g, " ") !==
+          activeAcceptedRun.summary.trim().replace(/\s+/g, " ")),
+  );
+
+  async function handleRunFieldAi() {
+    if (normalizedCurrentNote.length < 4) {
+      setAiError("AI ड्राफ्ट के लिए पहले कम से कम 4 अक्षर का फील्ड नोट लिखें।");
+      return;
+    }
+    setAiError(null);
+    setAiStaleNotice(false);
+    setAiLoading(true);
+    try {
+      const resp = await postCaseAssist(accessToken, complaint.id, {
+        task: "field",
+        expectedVersion: complaint.version,
+        draftNote: originalNote,
+      });
+      setAiState({ noteSnapshot: normalizedCurrentNote, response: resp });
+    } catch (err) {
+      const mapped = mapApiErrorToHindi(err);
+      setAiError(mapped.message);
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  function handleApplyFieldAi() {
+    if (!activeAiResponse || activeAiResponse.status !== "ok" || !activeFieldResult) {
+      return;
+    }
+    setConfirmedSummary(activeFieldResult.summary);
+    setCompletion(activeFieldResult.completion);
+    setRemainingWork(
+      activeFieldResult.completion === "complete"
+        ? ""
+        : (activeFieldResult.remainingWork ?? ""),
+    );
+    if (activeAiResponse.aiRunId) {
+      setAcceptedAiRun({
+        id: activeAiResponse.aiRunId,
+        noteSnapshot: normalizedCurrentNote,
+        completion: activeFieldResult.completion,
+        summary: activeFieldResult.summary,
+      });
+    }
+  }
+
   const canSubmit =
     !isSubmitting &&
     !uploading &&
@@ -246,6 +327,11 @@ export function FieldReportPanel({
           onSubmitReport({
             requestId: crypto.randomUUID(),
             expectedVersion: complaint.version,
+            aiRunId: activeAcceptedRun?.id ?? null,
+            overrideReason:
+              activeAcceptedRun && overrideReason.trim().length > 0
+                ? overrideReason.trim()
+                : null,
             action: "SUBMIT_REPORT",
             payload: {
               originalNote,
@@ -270,11 +356,95 @@ export function FieldReportPanel({
             minLength={4}
             rows={3}
             value={originalNote}
-            onChange={(e) => setOriginalNote(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value;
+              const nextNorm = nextVal.trim().replace(/\s+/g, " ");
+              if (aiState && aiState.noteSnapshot !== nextNorm) {
+                setAiStaleNotice(true);
+                setAiState(null);
+                setAcceptedAiRun(null);
+              }
+              setOriginalNote(nextVal);
+            }}
             placeholder="जैसे: मेन रोड साफ़ कर दी है, मंदिर के पीछे वाली गली में छोटी गाड़ी कल भेजनी होगी।"
             className="mt-1 w-full rounded-md border border-emerald-900/25 px-3 py-2 text-base"
           />
         </div>
+
+        <AiAssistContainer
+          buttonLabel="AI से रिपोर्ट तैयार करें"
+          helperNote="आपकी लिखी फील्ड टिप्पणी से सारांश, स्थिति और बाकी काम का ड्राफ्ट तैयार होता है। अंतिम प्रविष्टि आप स्वयं जाँचकर बदल सकते हैं।"
+          loading={aiLoading}
+          disabled={normalizedCurrentNote.length < 4}
+          staleNotice={aiStaleNotice}
+          errorMessage={aiError}
+          assist={activeAiResponse}
+          onRun={() => void handleRunFieldAi()}
+          onApply={
+            activeAiResponse?.status === "ok" && activeFieldResult
+              ? handleApplyFieldAi
+              : undefined
+          }
+          applied={Boolean(activeAcceptedRun)}
+        >
+          {activeFieldResult ? (
+            <div className="space-y-2 text-xs text-emerald-950">
+              <p>
+                <strong>सुझावित स्थिति:</strong>{" "}
+                <span
+                  className={`rounded-full px-2 py-0.5 font-bold ${
+                    activeFieldResult.completion === "complete"
+                      ? "bg-emerald-100 text-emerald-950"
+                      : "bg-amber-100 text-amber-950"
+                  }`}
+                >
+                  {activeFieldResult.completion === "complete"
+                    ? "पूरा हुआ"
+                    : activeFieldResult.completion === "partial"
+                      ? "आंशिक पूरा"
+                      : "अस्पष्ट / बाकी"}
+                </span>
+              </p>
+              <p>
+                <strong>सारांश ड्राफ्ट:</strong> {activeFieldResult.summary}
+              </p>
+              {activeFieldResult.remainingWork ? (
+                <p className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-950">
+                  <strong>बाकी काम:</strong> {activeFieldResult.remainingWork}
+                </p>
+              ) : null}
+              {activeFieldResult.suggestedNextAction ? (
+                <p>
+                  <strong>सुझावित अगला कदम:</strong>{" "}
+                  {activeFieldResult.suggestedNextAction}
+                </p>
+              ) : null}
+              {activeFieldResult.missingOrUncertain.length > 0 ? (
+                <p className="text-amber-950">
+                  <strong>अनिश्चितता / कमी:</strong>{" "}
+                  {activeFieldResult.missingOrUncertain.join(" · ")}
+                </p>
+              ) : null}
+              {activeFieldResult.fieldQuotes.length > 0 ? (
+                <div>
+                  <p className="font-bold text-emerald-950/80">
+                    फील्ड टिप्पणी से उद्धरण:
+                  </p>
+                  <ul className="mt-1 space-y-1">
+                    {activeFieldResult.fieldQuotes.map((q, idx) => (
+                      <li
+                        key={idx}
+                        className="rounded border border-emerald-900/15 bg-white px-2.5 py-1"
+                      >
+                        “{q}”
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </AiAssistContainer>
 
         <div>
           <label
@@ -346,6 +516,24 @@ export function FieldReportPanel({
               onChange={(e) => setRemainingWork(e.target.value)}
               placeholder="कौन-सी गली या हिस्सा अभी साफ़ होना बाकी है?"
               className="mt-1 w-full rounded-md border border-red-300 bg-red-50/30 px-3 py-2 text-base"
+            />
+          </div>
+        ) : null}
+
+        {hasFieldAiOverride ? (
+          <div>
+            <label
+              htmlFor="field-ai-override"
+              className="block text-sm font-semibold text-emerald-950"
+            >
+              AI सुझाव में संशोधन का कारण (वैकल्पिक)
+            </label>
+            <input
+              id="field-ai-override"
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              placeholder="जैसे: मौके की वास्तविक स्थिति के अनुसार सारांश बदला गया।"
+              className="mt-1 min-h-11 w-full rounded-md border border-emerald-900/25 px-3 py-2 text-base"
             />
           </div>
         ) : null}

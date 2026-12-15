@@ -51,7 +51,13 @@ class Settings:
     database_url: str
     supabase_secret_key: str = ""
     evidence_bucket: str = "evidence"
+    gemini_api_key: str = ""
+    gemini_free_project_confirmed: bool = False
+    gemini_model: str = "gemini-3.5-flash-lite"
     ai_enabled: bool = False
+    ai_timeout_seconds: float = 15.0
+    ai_rpm_limit: int = 12
+    ai_daily_limit: int = 50
     demo_mode: bool = True
     jwks_cache_ttl_seconds: int = 300
 
@@ -83,7 +89,16 @@ def get_settings() -> Settings:
         supabase_secret_key=(env.get("SUPABASE_SECRET_KEY") or "").strip(),
         evidence_bucket=(env.get("EVIDENCE_BUCKET") or "evidence").strip()
         or "evidence",
+        gemini_api_key=(env.get("GEMINI_API_KEY") or "").strip(),
+        gemini_free_project_confirmed=_parse_bool(
+            env.get("GEMINI_FREE_PROJECT_CONFIRMED"), default=False
+        ),
+        gemini_model=(env.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
+        or "gemini-3.5-flash-lite",
         ai_enabled=_parse_bool(env.get("AI_ENABLED"), default=False),
+        ai_timeout_seconds=float((env.get("AI_TIMEOUT_SECONDS") or "15").strip()),
+        ai_rpm_limit=int((env.get("AI_RPM_LIMIT") or "12").strip()),
+        ai_daily_limit=int((env.get("AI_DAILY_LIMIT") or "50").strip()),
         demo_mode=_parse_bool(env.get("DEMO_MODE"), default=True),
     )
 

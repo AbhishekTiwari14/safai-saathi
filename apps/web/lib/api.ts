@@ -118,18 +118,24 @@ export type CaseActionBody =
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "VERIFY";
       payload: { locality: string; landmark: string; issue: string };
     }
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "REQUEST_INFO";
       payload: { reason: string };
     }
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "ADD_INFO";
       payload: {
         additionalInfo: string;
@@ -140,6 +146,8 @@ export type CaseActionBody =
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "SUBMIT_REPORT";
       payload: {
         originalNote: string;
@@ -152,27 +160,110 @@ export type CaseActionBody =
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "RETURN";
       payload: { reason: string; nextAction: string };
     }
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "APPROVE";
       payload: { confirmedComplete: boolean; resolutionMessage: string };
     }
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "REJECT";
       payload: { reasonCode: RejectReasonCode; explanation: string };
     }
   | {
       requestId: string;
       expectedVersion: number;
+      aiRunId?: string | null;
+      overrideReason?: string | null;
       action: "REOPEN";
       payload: { reason: string; disputedFeedback: string };
     };
+
+export type AssistTask = "intake" | "field" | "review";
+export type AssistStatus =
+  | "ok"
+  | "abstained"
+  | "error"
+  | "timeout"
+  | "quota"
+  | "disabled";
+
+export interface SourceQuote {
+  source: string;
+  quote: string;
+}
+
+export interface IntakeAssistResult {
+  locality: string | null;
+  landmark: string | null;
+  issue: string | null;
+  durationDays: number | null;
+  missingFields: string[];
+  possibleRelatedId: string | null;
+  uncertain: boolean;
+  evidenceQuotes: SourceQuote[];
+}
+
+export interface FieldAssistResult {
+  summary: string;
+  completion: CompletionStatus;
+  workDone: string | null;
+  remainingWork: string | null;
+  suggestedNextAction: string | null;
+  missingOrUncertain: string[];
+  fieldQuotes: string[];
+}
+
+export interface ReviewAssistResult {
+  hasConcern: boolean;
+  route: "concern" | "insufficient_evidence" | "no_concern";
+  reportedCompletion: CompletionStatus;
+  visualObservation: string | null;
+  photoVisibility: "unavailable" | "limited" | "relevant";
+  remainingWork: string | null;
+  locationUncertainty: string | null;
+  contradictions: string[];
+  evidenceLimitations: string[];
+  quotes: SourceQuote[];
+  citizenMessageDraft: string | null;
+}
+
+export interface IntakeCandidate {
+  id: string;
+  docket: string;
+  locality: string | null;
+  landmark: string | null;
+  snippet: string;
+}
+
+export interface AssistResponse {
+  aiRunId: string | null;
+  task: AssistTask;
+  status: AssistStatus;
+  cached: boolean;
+  model: string;
+  promptVersion: string;
+  caseVersion: number;
+  inputHash: string;
+  latencyMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  graphTrace: string[];
+  candidates: IntakeCandidate[];
+  result: IntakeAssistResult | FieldAssistResult | ReviewAssistResult | null;
+  message: string;
+}
 
 export interface ActionResponse {
   complaint: CaseDetailComplaint;
@@ -284,6 +375,23 @@ export async function postCaseAction(
   body: CaseActionBody,
 ): Promise<ActionResponse> {
   return requestJson<ActionResponse>(`/v1/cases/${caseId}/actions`, accessToken, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function postCaseAssist(
+  accessToken: string,
+  caseId: string,
+  body: {
+    task: AssistTask;
+    expectedVersion: number;
+    draftNote?: string;
+    additionalInfo?: string;
+  },
+): Promise<AssistResponse> {
+  return requestJson<AssistResponse>(`/v1/cases/${caseId}/assist`, accessToken, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -545,6 +653,16 @@ export function mapApiErrorToHindi(error: unknown): {
           "अधूरा कार्य वाली रिपोर्ट स्वीकृत नहीं की जा सकती—कृपया फिर से काम के लिए भेजें।",
         remaining_work_required: "अधूरे या अस्पष्ट काम के लिए बाकी काम लिखना अनिवार्य है।",
         evidence_required: "रिपोर्ट भेजने से पहले फ़ोटो अपलोड करना अनिवार्य है।",
+        field_note_required:
+          "AI रिपोर्ट ड्राफ्ट पाने के लिए पहले कम से कम 4 अक्षर का फील्ड नोट लिखें।",
+        invalid_ai_run_reference:
+          "चुना गया AI विश्लेषण इस केस की वर्तमान स्थिति से मेल नहीं खाता। कृपया बिना AI के या नया AI विश्लेषण लेकर भेजें।",
+        invalid_ai_run_stage:
+          "चुना गया AI विश्लेषण इस चरण के लिए मान्य नहीं है।",
+        invalid_ai_run_input_mismatch:
+          "AI ड्राफ्ट बनने के बाद मूल फील्ड टिप्पणी बदल गई है। कृपया नया AI ड्राफ्ट लें या बिना AI संदर्भ के सबमिट करें।",
+        override_reason_required:
+          "AI द्वारा संदेह चिह्नित होने पर निस्तारण स्वीकृत करने के लिए कारण लिखना अनिवार्य है।",
       };
       return {
         message:
@@ -552,6 +670,15 @@ export function mapApiErrorToHindi(error: unknown): {
           "दर्ज किया गया विवरण अधूरा या अमान्य है। कृपया सभी आवश्यक खाने भरें।",
         needsLogin: false,
         retryable: false,
+        conflict: false,
+      };
+    }
+    if (error.status === 429) {
+      return {
+        message:
+          "AI अनुरोध सीमा अभी पूरी हो गई है। कृपया थोड़ी देर बाद प्रयास करें या सीधे मैनुअल फॉर्म भरकर आगे बढ़ें।",
+        needsLogin: false,
+        retryable: true,
         conflict: false,
       };
     }

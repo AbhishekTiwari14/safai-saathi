@@ -22,6 +22,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ai.client import GeminiAdapter, GoogleGenAIAdapter
+from app.ai.schemas import AssistRequest, AssistResponse
 from app.auth import (
     ActorContext,
     JWKSProvider,
@@ -31,7 +33,6 @@ from app.auth import (
 )
 from app.config import Settings, get_settings
 from app.db import create_runtime_engine, create_session_factory, yield_session
-from app.graph_smoke import run_smoke
 from app.schemas import (
     ActionCommand,
     ActionResponse,
@@ -41,6 +42,7 @@ from app.schemas import (
     DemoCaseRequest,
     EvidenceOut,
 )
+from app.services.assist import run_case_assist
 from app.services.cases import (
     apply_case_action,
     create_demo_case,
@@ -73,6 +75,7 @@ def create_app(
     session_factory: sessionmaker[Session] | None = None,
     jwks_provider: JWKSProvider | None = None,
     storage_client: EvidenceStorage | None = None,
+    ai_adapter: GeminiAdapter | None = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
     owns_engine = session_factory is None
@@ -95,6 +98,15 @@ def create_app(
         secret_key=resolved_settings.supabase_secret_key,
         bucket=resolved_settings.evidence_bucket,
     )
+    resolved_ai_adapter: GeminiAdapter | None = (
+        ai_adapter
+        if ai_adapter is not None
+        else (
+            GoogleGenAIAdapter(resolved_settings.gemini_api_key)
+            if resolved_settings.gemini_api_key.strip()
+            else None
+        )
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -109,6 +121,7 @@ def create_app(
     application.state.session_factory = resolved_factory
     application.state.jwks_provider = resolved_jwks
     application.state.storage_client = resolved_storage
+    application.state.ai_adapter = resolved_ai_adapter
 
     allowed_origins = resolved_settings.allowed_origins
     if allowed_origins:
@@ -143,11 +156,6 @@ def create_app(
     def health(response: Response) -> dict[str, str]:
         response.headers["Cache-Control"] = "no-store"
         return {"status": "ok"}
-
-    @application.get("/smoke/langgraph")
-    def langgraph_smoke(response: Response) -> dict[str, str]:
-        response.headers["Cache-Control"] = "no-store"
-        return {"status": "ok", "branch": run_smoke("partial")}
 
     @application.get("/v1/me", response_model=MeResponse)
     def read_me(
@@ -186,6 +194,25 @@ def create_app(
     ) -> CaseDetailResponse:
         response.headers["Cache-Control"] = "no-store"
         return get_case_detail(db, actor, case_id)
+
+    @application.post("/v1/cases/{case_id}/assist", response_model=AssistResponse)
+    async def post_case_assist(
+        case_id: uuid.UUID,
+        body: AssistRequest,
+        response: Response,
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> AssistResponse:
+        response.headers["Cache-Control"] = "no-store"
+        return await run_case_assist(
+            db,
+            actor,
+            case_id,
+            body,
+            settings=application.state.settings,
+            adapter=application.state.ai_adapter,
+            storage_client=application.state.storage_client,
+        )
 
     @application.post("/v1/cases/{case_id}/actions", response_model=ActionResponse)
     def post_case_action(

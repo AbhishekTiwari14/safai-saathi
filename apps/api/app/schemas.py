@@ -139,6 +139,7 @@ class _ActionBase(StrictModel):
     requestId: uuid.UUID
     expectedVersion: int = Field(ge=1)
     aiRunId: uuid.UUID | None = None
+    overrideReason: str | None = Field(default=None, max_length=500)
 
 
 class VerifyCommand(_ActionBase):

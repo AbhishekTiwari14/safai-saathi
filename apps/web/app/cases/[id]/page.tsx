@@ -14,12 +14,14 @@ import {
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { AiAssistContainer, QuoteList } from "../../../components/AiAssistPanel";
 import { AppShellHeader } from "../../../components/AppShellHeader";
 import { FieldReportPanel } from "../../../components/FieldReportPanel";
 import { PrivateEvidenceImage } from "../../../components/PrivateEvidenceImage";
 import { ReopenPanel } from "../../../components/ReopenPanel";
 import { ReviewDecisionPanel } from "../../../components/ReviewDecisionPanel";
 import {
+  type AssistResponse,
   type CaseActionBody,
   fetchCaseDetail,
   fetchMe,
@@ -30,8 +32,10 @@ import {
   formatRejectReasonLabel,
   formatRemainingTimeHindi,
   formatStageLabel,
+  type IntakeAssistResult,
   mapApiErrorToHindi,
   postCaseAction,
+  postCaseAssist,
   type RejectReasonCode,
 } from "../../../lib/api";
 import { useAuthSession } from "../../../lib/useAuthSession";
@@ -68,6 +72,21 @@ export default function CaseDetailPage() {
   const [rejectCode, setRejectCode] = useState<RejectReasonCode>("OUT_OF_SCOPE");
   const [rejectExplanation, setRejectExplanation] = useState("");
   const [rejectConfirmed, setRejectConfirmed] = useState(false);
+
+  const [intakeAiLoading, setIntakeAiLoading] = useState(false);
+  const [intakeAiError, setIntakeAiError] = useState<string | null>(null);
+  const [intakeAiState, setIntakeAiState] = useState<{
+    version: number;
+    response: AssistResponse;
+  } | null>(null);
+  const [acceptedIntakeRun, setAcceptedIntakeRun] = useState<{
+    id: string;
+    version: number;
+    locality: string | null;
+    landmark: string | null;
+    issue: string | null;
+  } | null>(null);
+  const [intakeOverrideReason, setIntakeOverrideReason] = useState("");
 
   const [feedbackBanner, setFeedbackBanner] = useState<{
     kind: "success" | "conflict" | "error";
@@ -111,6 +130,9 @@ export default function CaseDetailPage() {
       setLocalityDraft(null);
       setLandmarkDraft(null);
       setIssueDraft(null);
+      setIntakeAiState(null);
+      setAcceptedIntakeRun(null);
+      setIntakeOverrideReason("");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["case", token, caseId] }),
         queryClient.invalidateQueries({ queryKey: ["cases"] }),
@@ -159,6 +181,77 @@ export default function CaseDetailPage() {
   const canReject = Boolean(detail?.allowedActions.includes("REJECT"));
   const canSubmitReport = Boolean(detail?.allowedActions.includes("SUBMIT_REPORT"));
   const canReopen = Boolean(detail?.allowedActions.includes("REOPEN"));
+
+  const activeIntakeResponse =
+    complaint && intakeAiState && intakeAiState.version === complaint.version
+      ? intakeAiState.response
+      : null;
+  const activeIntakeResult =
+    activeIntakeResponse?.result && "evidenceQuotes" in activeIntakeResponse.result
+      ? (activeIntakeResponse.result as IntakeAssistResult)
+      : null;
+  const activeAcceptedIntake =
+    complaint && acceptedIntakeRun && acceptedIntakeRun.version === complaint.version
+      ? acceptedIntakeRun
+      : null;
+  const hasIntakeAiOverride = Boolean(
+    activeAcceptedIntake &&
+      ((activeAcceptedIntake.locality &&
+        locality.trim() !== activeAcceptedIntake.locality.trim()) ||
+        (activeAcceptedIntake.landmark &&
+          landmark.trim() !== activeAcceptedIntake.landmark.trim()) ||
+        (activeAcceptedIntake.issue &&
+          issue.trim() !== activeAcceptedIntake.issue.trim())),
+  );
+
+  async function handleRunIntakeAi() {
+    if (!complaint) {
+      return;
+    }
+    setIntakeAiError(null);
+    setIntakeAiLoading(true);
+    try {
+      const resp = await postCaseAssist(token, complaint.id, {
+        task: "intake",
+        expectedVersion: complaint.version,
+      });
+      setIntakeAiState({ version: complaint.version, response: resp });
+    } catch (err) {
+      const mapped = mapApiErrorToHindi(err);
+      setIntakeAiError(mapped.message);
+    } finally {
+      setIntakeAiLoading(false);
+    }
+  }
+
+  function handleApplyIntakeAi() {
+    if (
+      !complaint ||
+      !activeIntakeResponse ||
+      activeIntakeResponse.status !== "ok" ||
+      !activeIntakeResult
+    ) {
+      return;
+    }
+    if (activeIntakeResult.locality) {
+      setLocalityDraft(activeIntakeResult.locality);
+    }
+    if (activeIntakeResult.landmark) {
+      setLandmarkDraft(activeIntakeResult.landmark);
+    }
+    if (activeIntakeResult.issue) {
+      setIssueDraft(activeIntakeResult.issue);
+    }
+    if (activeIntakeResponse.aiRunId) {
+      setAcceptedIntakeRun({
+        id: activeIntakeResponse.aiRunId,
+        version: complaint.version,
+        locality: activeIntakeResult.locality,
+        landmark: activeIntakeResult.landmark,
+        issue: activeIntakeResult.issue,
+      });
+    }
+  }
 
   const loadError =
     sessionState.kind === "error"
@@ -383,6 +476,18 @@ export default function CaseDetailPage() {
                         {ev.reason}
                       </p>
                     ) : null}
+                    {ev.aiRunId ? (
+                      <p className="mt-1 text-xs font-medium text-emerald-900">
+                        AI सहायता संदर्भ दर्ज (रन आईडी: {ev.aiRunId.slice(0, 8)}…)
+                        {ev.details?.aiOverride
+                          ? ` · अधिकारी संशोधन${
+                              typeof ev.details?.overrideReason === "string"
+                                ? `: ${ev.details.overrideReason}`
+                                : ""
+                            }`
+                          : ""}
+                      </p>
+                    ) : null}
                   </li>
                 ))}
               </ol>
@@ -483,21 +588,112 @@ export default function CaseDetailPage() {
                   </div>
 
                   {panelMode === "VERIFY" ? (
-                    <form
-                      className="space-y-3.5 border-t border-emerald-950/10 pt-3.5"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!verifyConfirmed) {
-                          return;
+                    <div className="space-y-3.5 border-t border-emerald-950/10 pt-3.5">
+                      <AiAssistContainer
+                        buttonLabel="AI से शिकायत समझें"
+                        helperNote="मूल शिकायत और अतिरिक्त जानकारी से मोहल्ला, पहचान चिह्न, समस्या, कमियाँ व संभावित पुरानी शिकायत निकालता है। निर्णय केवल आप लेंगे।"
+                        loading={intakeAiLoading}
+                        staleNotice={Boolean(
+                          complaint &&
+                            intakeAiState &&
+                            intakeAiState.version !== complaint.version,
+                        )}
+                        errorMessage={intakeAiError}
+                        assist={activeIntakeResponse}
+                        onRun={() => void handleRunIntakeAi()}
+                        onApply={
+                          activeIntakeResponse?.status === "ok" &&
+                          activeIntakeResult
+                            ? handleApplyIntakeAi
+                            : undefined
                         }
-                        submitAction({
-                          requestId: crypto.randomUUID(),
-                          expectedVersion: complaint.version,
-                          action: "VERIFY",
-                          payload: { locality, landmark, issue },
-                        });
-                      }}
-                    >
+                        applied={Boolean(activeAcceptedIntake)}
+                      >
+                        {activeIntakeResult ? (
+                          <div className="space-y-2 text-xs text-emerald-950">
+                            <dl className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                              <div>
+                                <dt className="font-semibold text-emerald-950/75">
+                                  मोहल्ला:
+                                </dt>
+                                <dd>{activeIntakeResult.locality ?? "अस्पष्ट"}</dd>
+                              </div>
+                              <div>
+                                <dt className="font-semibold text-emerald-950/75">
+                                  पहचान चिह्न:
+                                </dt>
+                                <dd>{activeIntakeResult.landmark ?? "अस्पष्ट"}</dd>
+                              </div>
+                              <div>
+                                <dt className="font-semibold text-emerald-950/75">
+                                  समस्या:
+                                </dt>
+                                <dd>{activeIntakeResult.issue ?? "अस्पष्ट"}</dd>
+                              </div>
+                              <div>
+                                <dt className="font-semibold text-emerald-950/75">
+                                  अवधि:
+                                </dt>
+                                <dd>
+                                  {activeIntakeResult.durationDays !== null
+                                    ? `${activeIntakeResult.durationDays} दिन`
+                                    : "उल्लेख नहीं"}
+                                </dd>
+                              </div>
+                            </dl>
+
+                            {activeIntakeResult.missingFields.length > 0 ? (
+                              <p className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-950">
+                                <strong>कमी / अस्पष्टता:</strong>{" "}
+                                {activeIntakeResult.missingFields.join(" · ")}
+                              </p>
+                            ) : null}
+
+                            {activeIntakeResult.possibleRelatedId ? (
+                              <p className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-950">
+                                <strong>संभावित संबंधित डॉकेट:</strong>{" "}
+                                {(() => {
+                                  const match =
+                                    activeIntakeResponse?.candidates.find(
+                                      (c) =>
+                                        c.docket ===
+                                          activeIntakeResult.possibleRelatedId ||
+                                        c.id ===
+                                          activeIntakeResult.possibleRelatedId,
+                                    );
+                                  return match
+                                    ? `${match.docket} (${match.landmark ?? match.locality ?? "स्थान देखें"}) — स्वतः मर्ज नहीं होगा`
+                                    : `${activeIntakeResult.possibleRelatedId} — कृपया दोनों स्थान अलग से जाँचें`;
+                                })()}
+                              </p>
+                            ) : null}
+
+                            <QuoteList quotes={activeIntakeResult.evidenceQuotes} />
+                          </div>
+                        ) : null}
+                      </AiAssistContainer>
+
+                      <form
+                        className="space-y-3.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!verifyConfirmed) {
+                            return;
+                          }
+                          submitAction({
+                            requestId: crypto.randomUUID(),
+                            expectedVersion: complaint.version,
+                            aiRunId: activeAcceptedIntake?.id ?? null,
+                            overrideReason:
+                              activeAcceptedIntake &&
+                              intakeOverrideReason.trim().length > 0
+                                ? intakeOverrideReason.trim()
+                                : null,
+                            action: "VERIFY",
+                            payload: { locality, landmark, issue },
+                          });
+                        }}
+                      >
                       <div>
                         <label
                           htmlFor="verify-locality"
@@ -558,6 +754,23 @@ export default function CaseDetailPage() {
                           फील्ड जाँच के लिए भेजनी है।
                         </span>
                       </label>
+                      {hasIntakeAiOverride ? (
+                        <div>
+                          <label
+                            htmlFor="verify-ai-override"
+                            className="block text-sm font-semibold text-emerald-950"
+                          >
+                            AI सुझाव में संशोधन का कारण (वैकल्पिक)
+                          </label>
+                          <input
+                            id="verify-ai-override"
+                            value={intakeOverrideReason}
+                            onChange={(e) => setIntakeOverrideReason(e.target.value)}
+                            placeholder="जैसे: सटीक गली या पहचान चिह्न स्पष्ट किया गया।"
+                            className="mt-1 min-h-11 w-full rounded-md border border-emerald-900/25 px-3 py-2 text-base"
+                          />
+                        </div>
+                      ) : null}
                       <button
                         type="submit"
                         disabled={
@@ -574,6 +787,7 @@ export default function CaseDetailPage() {
                           : "कार्रवाई शुरू करें"}
                       </button>
                     </form>
+                    </div>
                   ) : null}
 
                   {panelMode === "REQUEST_INFO" ? (

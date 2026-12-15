@@ -226,6 +226,124 @@ test("full P4 browser journey NEW -> FIELD -> REVIEW -> FIELD -> REVIEW -> RESOL
     });
   });
 
+  // Navigate to SS-201 and test Stage 1 AI assist + accept + edit
+  await page.route(`**/v1/cases/${MOCK_CASE_ID}/assist`, async (route) => {
+    const body = route.request().postDataJSON() as { task: string; draftNote?: string };
+    if (body.task === "intake") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          aiRunId: "22222222-2222-4222-8222-222222222201",
+          task: "intake",
+          status: "ok",
+          cached: false,
+          model: "gemini-3.5-flash-lite",
+          promptVersion: "intake-v1",
+          caseVersion: version,
+          inputHash: "h-intake",
+          latencyMs: 500,
+          inputTokens: 180,
+          outputTokens: 70,
+          graphTrace: ["intake_extract", "grounding_verified"],
+          candidates: [],
+          result: {
+            locality: "गोमती नगर · विनीत खंड",
+            landmark: "हनुमान मंदिर के पीछे वाली गली",
+            issue: "तीन दिन से कूड़ा उठाव लंबित",
+            durationDays: 3,
+            missingFields: [],
+            possibleRelatedId: null,
+            uncertain: false,
+            evidenceQuotes: [
+              {
+                source: "resident_original",
+                quote: "मंदिर के पीछे वाली गली में तीन दिन से नहीं आई",
+              },
+            ],
+          },
+          message: "AI ने मूल शिकायत से तथ्य निकाले हैं।",
+        }),
+      });
+      return;
+    }
+    if (body.task === "field") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          aiRunId: "22222222-2222-4222-8222-222222222202",
+          task: "field",
+          status: "ok",
+          cached: false,
+          model: "gemini-3.5-flash-lite",
+          promptVersion: "field-v1",
+          caseVersion: version,
+          inputHash: "h-field",
+          latencyMs: 600,
+          inputTokens: 210,
+          outputTokens: 90,
+          graphTrace: ["field_draft", "grounding_verified"],
+          candidates: [],
+          result: {
+            summary: "मेन रोड साफ़ हो गई है, पीछे की गली अभी बाकी है।",
+            completion: "partial",
+            workDone: "मेन रोड साफ़",
+            remainingWork: "मंदिर के पीछे वाली गली की सफ़ाई बाकी है।",
+            suggestedNextAction: "छोटी गाड़ी भेजें",
+            missingOrUncertain: [],
+            fieldQuotes: [body.draftNote ?? "मेन रोड साफ़ है, गली बाकी है।"],
+          },
+          message: "AI ने फील्ड नोट से ड्राफ्ट तैयार किया है।",
+        }),
+      });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        aiRunId: "22222222-2222-4222-8222-222222222203",
+        task: "review",
+        status: "ok",
+        cached: false,
+        model: "gemini-3.5-flash-lite",
+        promptVersion: "review-v1",
+        caseVersion: version,
+        inputHash: "h-review",
+        latencyMs: 750,
+        inputTokens: 290,
+        outputTokens: 110,
+        graphTrace: [
+          "load_snapshot",
+          "analyze_multimodal",
+          "reconcile_and_validate",
+          "finalize_concern",
+        ],
+        candidates: [],
+        result: {
+          hasConcern: true,
+          route: "concern",
+          reportedCompletion: "partial",
+          visualObservation: "मुख्य सड़क के किनारे कचरा शेष दिख रहा है।",
+          photoVisibility: "relevant",
+          remainingWork: "मंदिर के पीछे वाली गली की सफ़ाई बाकी है।",
+          locationUncertainty: "फ़ोटो में मुख्य सड़क स्पष्ट है, पीछे की गली की पुष्टि बाकी।",
+          contradictions: ["शिकायत मंदिर के पीछे वाली गली की है जो अभी अधूरी है।"],
+          evidenceLimitations: ["फ़ोटो अकेले पूरी गली की सफ़ाई साबित नहीं करती।"],
+          quotes: [
+            {
+              source: "field_note",
+              quote: "मेन रोड साफ़ है, गली बाकी है।",
+            },
+          ],
+          citizenMessageDraft: null,
+        },
+        message: "AI समीक्षा ने अधूरा काम चिह्नित किया है।",
+      }),
+    });
+  });
+
   // Sign in & open SS-201
   await page.goto("/login");
   await page.getByLabel("ईमेल").fill("inspector@safai-saathi.example");
@@ -235,20 +353,28 @@ test("full P4 browser journey NEW -> FIELD -> REVIEW -> FIELD -> REVIEW -> RESOL
   await page.getByRole("link", { name: "जाँच करें" }).click();
   await expect(page).toHaveURL(new RegExp(`/cases/${MOCK_CASE_ID}$`));
 
-  // NEW -> FIELD
+  // NEW -> FIELD with Stage 1 AI assist + accept
+  await page.getByRole("button", { name: "AI से शिकायत समझें" }).click();
+  await expect(page.getByText(/तीन दिन से कूड़ा उठाव लंबित/)).toBeVisible();
+  await page.getByRole("button", { name: "सुझाव फॉर्म में भरें" }).click();
   await page.getByRole("checkbox").check();
   await page.getByRole("button", { name: "कार्रवाई शुरू करें" }).click();
   await expect(page.getByText("फील्ड रिपोर्ट दर्ज करें")).toBeVisible();
 
-  // FIELD -> REVIEW (Attempt 1: partial via staged sample 1)
+  // FIELD -> REVIEW (Attempt 1: partial via staged sample 1 + Stage 2 AI assist)
   await page.getByRole("button", { name: /नमूना 1: आधा काम/ }).click();
   await expect(page.getByText(/फ़ोटो सुरक्षित रूप से अपलोड हो गई/)).toBeVisible();
   await page.getByLabel("मूल फील्ड टिप्पणी (टीम का अवलोकन)").fill("मेन रोड साफ़ है, गली बाकी है।");
-  await page.getByLabel("अधिकारी द्वारा पुष्ट सारांश").fill("मंदिर के पीछे गली शेष।");
-  await page.getByRole("radio", { name: /आंशिक पूरा/ }).check();
-  await page.getByLabel("बाकी काम का स्पष्ट विवरण (आवश्यक)").fill("पीछे की गली बाकी है।");
+  await page.getByRole("button", { name: "AI से रिपोर्ट तैयार करें" }).click();
+  await expect(page.getByText(/पीछे की गली अभी बाकी है/)).toBeVisible();
+  await page.getByRole("button", { name: "सुझाव फॉर्म में भरें" }).click();
   await page.getByRole("button", { name: "जाँच के लिए भेजें" }).click();
   await expect(page.getByText("निस्तारण की समीक्षा")).toBeVisible();
+
+  // Stage 3 Review AI flags incomplete concern before manual RETURN
+  await page.getByRole("button", { name: "AI से समाधान की समीक्षा करें" }).click();
+  await expect(page.getByText(/मुख्य सड़क के किनारे कचरा शेष/)).toBeVisible();
+  await page.getByRole("button", { name: "वापसी कारण फॉर्म में भरें" }).click();
 
   // Incomplete report cannot be approved.
   await page.getByRole("button", { name: "1. निस्तारण स्वीकृत करें" }).click();
@@ -334,4 +460,107 @@ test("cases dashboard handles backend unavailable state with retry", async ({
     page.getByRole("alert").filter({ hasText: "बैकएंड सेवा अभी उपलब्ध नहीं है" }),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "फिर से प्रयास करें" })).toBeVisible();
+});
+
+test("manual continuation works when AI fails and keeps officer draft intact", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 800 });
+  await page.route("**/auth/v1/token?grant_type=password", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        access_token: MOCK_JWT,
+        token_type: "bearer",
+        expires_in: 3600,
+        refresh_token: "mock-refresh",
+        user: {
+          id: "625e100a-6b43-4152-9fe2-40acfbfcc543",
+          email: "inspector@safai-saathi.example",
+        },
+      }),
+    });
+  });
+  await page.route("**/v1/me", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        userId: "625e100a-6b43-4152-9fe2-40acfbfcc543",
+        displayName: "निरीक्षक राजेश शर्मा",
+        role: "inspector",
+        workspace: { id: "w-1", label: "गोमती नगर · वार्ड 14" },
+      }),
+    });
+  });
+  await page.route(`**/v1/cases/${MOCK_CASE_ID}`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        complaint: {
+          id: MOCK_CASE_ID,
+          docket: "SS-202",
+          locality: "राजाजीपुरम",
+          landmark: "शिव मंदिर के पीछे",
+          issue: "कचरा बाकी",
+          source: "हेल्पलाइन",
+          residentName: "मीना वर्मा",
+          stage: "FIELD",
+          urgency: "NORMAL",
+          remainingSeconds: 50000,
+          receivedAt: "2026-12-14T12:00:00Z",
+          dueAt: "2026-12-15T12:00:00Z",
+          version: 2,
+          feedback: "NONE",
+          reopenedCount: 0,
+          possibleDuplicateDocket: null,
+          originalText: "मंदिर के पीछे कूड़ा पड़ा है।",
+          updatedAt: "2026-12-15T12:00:00Z",
+        },
+        reports: [],
+        events: [],
+        allowedActions: ["SUBMIT_REPORT"],
+      }),
+    });
+  });
+  await page.route(`**/v1/cases/${MOCK_CASE_ID}/assist`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        aiRunId: "22222222-2222-4222-8222-222222222209",
+        task: "field",
+        status: "quota",
+        cached: false,
+        model: "gemini-3.5-flash-lite",
+        promptVersion: "field-v1",
+        caseVersion: 2,
+        inputHash: "h-q",
+        latencyMs: null,
+        inputTokens: null,
+        outputTokens: null,
+        graphTrace: ["field_provider_quota"],
+        candidates: [],
+        result: null,
+        message: "AI सीमा (कोटा) अभी पूर्ण हो गई है। आप बिना AI के सीधे फॉर्म भरकर आगे बढ़ सकते हैं।",
+      }),
+    });
+  });
+
+  await page.goto("/login");
+  await page.getByLabel("ईमेल").fill("inspector@safai-saathi.example");
+  await page.getByLabel("पासवर्ड").fill("valid");
+  await page.getByRole("button", { name: "लॉगिन करें" }).click();
+  await page.goto(`/cases/${MOCK_CASE_ID}`);
+
+  const noteBox = page.getByLabel("मूल फील्ड टिप्पणी (टीम का अवलोकन)");
+  await noteBox.fill("मेरा हाथ से लिखा फील्ड नोट।");
+  const summaryBox = page.getByLabel("अधिकारी द्वारा पुष्ट सारांश");
+  await summaryBox.fill("मेरा मैनुअल सारांश।");
+  await page.getByRole("button", { name: "AI से रिपोर्ट तैयार करें" }).click();
+  await expect(page.getByText(/AI सीमा \(कोटा\) अभी पूर्ण हो गई है/)).toBeVisible();
+  await expect(noteBox).toHaveValue("मेरा हाथ से लिखा फील्ड नोट।");
+  await expect(summaryBox).toHaveValue("मेरा मैनुअल सारांश।");
 });

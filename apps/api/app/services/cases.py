@@ -22,7 +22,7 @@ from app.domain.workflow import (
     evaluate_transition,
     priority_sort_key,
 )
-from app.models import Complaint, Event, Evidence, Report
+from app.models import AIRun, Complaint, Event, Evidence, Report
 from app.schemas import (
     ActionCommand,
     ActionResponse,
@@ -34,6 +34,7 @@ from app.schemas import (
     EventOut,
     ReportOut,
 )
+from app.services.assist import compute_field_input_hash
 
 
 def _utc_now(now: datetime | None = None) -> datetime:
@@ -120,11 +121,75 @@ def _compute_request_hash(command: ActionCommand) -> str:
             "action": command.action,
             "payload": command.payload.model_dump(mode="json"),
             "aiRunId": str(command.aiRunId) if command.aiRunId else None,
+            "overrideReason": command.overrideReason,
         },
         sort_keys=True,
         ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+_VALID_AI_TASK_FOR_ACTION: dict[tuple[str, str], str] = {
+    ("NEW", "VERIFY"): "intake",
+    ("NEW", "REQUEST_INFO"): "intake",
+    ("NEW", "REJECT"): "intake",
+    ("FIELD", "SUBMIT_REPORT"): "field",
+    ("REVIEW", "RETURN"): "review",
+    ("REVIEW", "APPROVE"): "review",
+    ("REVIEW", "REJECT"): "review",
+}
+
+
+def _norm_compare(value: str | None) -> str:
+    if not value:
+        return ""
+    return " ".join(value.split()).strip().lower()
+
+
+def _detect_ai_override(
+    command: ActionCommand,
+    validated: dict[str, object] | None,
+) -> tuple[bool, bool]:
+    """Return (is_material_override, requires_explicit_reason)."""
+    if not isinstance(validated, dict):
+        return False, False
+    payload = command.payload.model_dump()
+    if command.action == "VERIFY":
+        for req_k, ai_k in (
+            ("locality", "locality"),
+            ("landmark", "landmark"),
+            ("issue", "issue"),
+        ):
+            ai_val = validated.get(ai_k)
+            if isinstance(ai_val, str) and ai_val.strip():
+                if _norm_compare(str(payload.get(req_k) or "")) != _norm_compare(
+                    ai_val
+                ):
+                    return True, False
+        return False, False
+    if command.action == "SUBMIT_REPORT":
+        ai_comp = validated.get("completion")
+        if isinstance(ai_comp, str) and str(payload.get("completion")) != ai_comp:
+            return True, False
+        ai_sum = validated.get("summary")
+        if (
+            isinstance(ai_sum, str)
+            and ai_sum.strip()
+            and _norm_compare(str(payload.get("confirmedSummary") or ""))
+            != _norm_compare(ai_sum)
+        ):
+            return True, False
+        return False, False
+    if command.action == "APPROVE":
+        has_concern = bool(validated.get("hasConcern"))
+        route = validated.get("route")
+        if has_concern or route in {"concern", "insufficient_evidence"}:
+            return True, True
+        return False, False
+    if command.action in {"RETURN", "REJECT"}:
+        if validated.get("route") == "no_concern":
+            return True, False
+    return False, False
 
 
 def list_cases(
@@ -313,6 +378,82 @@ def apply_case_action(
                 status_code=status.HTTP_409_CONFLICT, detail="stale_version"
             )
 
+        override_reason = (
+            " ".join(command.overrideReason.split())
+            if command.overrideReason and command.overrideReason.strip()
+            else None
+        )
+        ai_override_meta: dict[str, object] = {}
+        if command.aiRunId is not None:
+            ai_run = db.execute(
+                select(AIRun).where(
+                    AIRun.id == command.aiRunId,
+                    AIRun.workspace_id == actor.workspace_id,
+                    AIRun.complaint_id == complaint.id,
+                    AIRun.case_version == complaint.version,
+                )
+            ).scalar_one_or_none()
+            if ai_run is None or ai_run.status != "ok":
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="invalid_ai_run_reference",
+                )
+            expected_task = _VALID_AI_TASK_FOR_ACTION.get(
+                (complaint.stage, command.action)
+            )
+            if expected_task != ai_run.task:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="invalid_ai_run_stage",
+                )
+            if command.action == "SUBMIT_REPORT":
+                latest_return_ev = db.execute(
+                    select(Event)
+                    .where(
+                        Event.complaint_id == complaint.id,
+                        Event.action == "RETURN",
+                    )
+                    .order_by(Event.seq.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+                ret_reason = latest_return_ev.reason if latest_return_ev else None
+                ret_next = (
+                    str(latest_return_ev.details.get("nextAction"))
+                    if latest_return_ev
+                    and isinstance(latest_return_ev.details, dict)
+                    and latest_return_ev.details.get("nextAction")
+                    else None
+                )
+                expected_hash = compute_field_input_hash(
+                    workspace_id=actor.workspace_id,
+                    complaint_id=complaint.id,
+                    case_version=complaint.version,
+                    prompt_version=ai_run.prompt_version,
+                    model=ai_run.model,
+                    draft_note=command.payload.originalNote,
+                    prior_return_reason=ret_reason,
+                    prior_return_next_action=ret_next,
+                    locality=complaint.locality,
+                    landmark=complaint.landmark,
+                )
+                if ai_run.input_hash != expected_hash:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="invalid_ai_run_input_mismatch",
+                    )
+            is_override, requires_reason = _detect_ai_override(
+                command, ai_run.validated_json
+            )
+            if requires_reason and (not override_reason or len(override_reason) < 4):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="override_reason_required",
+                )
+            if is_override or override_reason is not None:
+                ai_override_meta["aiOverride"] = True
+                if override_reason is not None:
+                    ai_override_meta["overrideReason"] = override_reason
+
         latest_report_row = db.execute(
             select(Report)
             .where(Report.complaint_id == complaint.id)
@@ -389,6 +530,10 @@ def apply_case_action(
             )
         ).scalar_one()
 
+        event_details = dict(outcome.event_details)
+        if ai_override_meta:
+            event_details.update(ai_override_meta)
+
         new_event = Event(
             complaint_id=complaint.id,
             seq=int(max_seq) + 1,
@@ -402,7 +547,7 @@ def apply_case_action(
             ai_run_id=command.aiRunId,
             request_id=command.requestId,
             request_hash=request_hash,
-            details=outcome.event_details,
+            details=event_details,
             created_at=current,
         )
         db.add(new_event)
@@ -420,7 +565,9 @@ def apply_case_action(
         raise
 
 
-MAX_DEMO_CLONES = 10
+MAX_OPEN_DEMO_CLONES = 8
+MAX_HOURLY_DEMO_CLONES = 6
+MAX_TOTAL_DEMO_CLONES = 30
 
 
 def create_demo_case(
@@ -436,23 +583,44 @@ def create_demo_case(
             status_code=status.HTTP_403_FORBIDDEN, detail="forbidden_role"
         )
     current = _utc_now(now)
-    existing_dockets = (
-        db.execute(
-            select(Complaint.docket).where(Complaint.workspace_id == actor.workspace_id)
+    existing_clones = db.execute(
+        select(Complaint.id, Complaint.docket, Complaint.stage).where(
+            Complaint.workspace_id == actor.workspace_id
         )
-        .scalars()
-        .all()
-    )
+    ).all()
     clone_numbers: list[int] = []
-    for d in existing_dockets:
-        if d.startswith("SS-"):
-            suffix = d[3:]
+    open_clone_ids: list[uuid.UUID] = []
+    all_clone_ids: list[uuid.UUID] = []
+    for cid_row, docket_str, stage_str in existing_clones:
+        if docket_str.startswith("SS-"):
+            suffix = docket_str[3:]
             if suffix.isdigit() and int(suffix) >= 201:
                 clone_numbers.append(int(suffix))
-    if len(clone_numbers) >= MAX_DEMO_CLONES:
+                all_clone_ids.append(cid_row)
+                if stage_str in OPEN_STAGES:
+                    open_clone_ids.append(cid_row)
+
+    if (
+        len(open_clone_ids) >= MAX_OPEN_DEMO_CLONES
+        or len(clone_numbers) >= MAX_TOTAL_DEMO_CLONES
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="demo_clone_limit_reached"
         )
+
+    if all_clone_ids:
+        hour_ago = current - timedelta(hours=1)
+        hourly_created = db.execute(
+            select(func.count(Event.id)).where(
+                Event.complaint_id.in_(all_clone_ids),
+                Event.action == "CREATED",
+                Event.created_at >= hour_ago,
+            )
+        ).scalar_one()
+        if int(hourly_created) >= MAX_HOURLY_DEMO_CLONES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="demo_clone_limit_reached"
+            )
     next_num = max(clone_numbers, default=200) + 1
     docket = f"SS-{next_num}"
 

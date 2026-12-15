@@ -36,7 +36,7 @@ uv run python -m scripts.probe --offline
 uv run uvicorn app.main:app --port 8000
 ```
 
-Open `http://localhost:8000/health` and `http://localhost:8000/smoke/langgraph`. The temporary smoke route runs a compiled conditional graph against one fixed, fictional partial pickup. It returns the branch name with no model call. Both health routes return `{"status":"ok"}`. Authenticated workspace lookup uses `GET /v1/me` with a Supabase ES256 `Authorization: Bearer` token verified against the project's JWKS.
+Open `http://localhost:8000/health`. The health route returns `{"status":"ok"}`. Authenticated workspace lookup uses `GET /v1/me` with a Supabase ES256 `Authorization: Bearer` token verified against the project's JWKS. For Stage 1–3 AI evaluation methodology, reliability telemetry, and grounding results, see [EVALUATION.md](docs/EVALUATION.md).
 
 ## Authentication and database setup (P1)
 

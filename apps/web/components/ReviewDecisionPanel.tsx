@@ -3,12 +3,17 @@
 import { AlertTriangle, CheckCircle2 } from "lucide-react";
 import { useState } from "react";
 import {
+  type AssistResponse,
   type CaseActionBody,
   type CaseDetailResponse,
   formatCompletionLabel,
   formatRejectReasonLabel,
+  mapApiErrorToHindi,
+  postCaseAssist,
   type RejectReasonCode,
+  type ReviewAssistResult,
 } from "../lib/api";
+import { AiAssistContainer, QuoteList } from "./AiAssistPanel";
 import { PrivateEvidenceImage } from "./PrivateEvidenceImage";
 
 const REJECT_REASONS: RejectReasonCode[] = [
@@ -49,6 +54,68 @@ export function ReviewDecisionPanel({
   const [rejectCode, setRejectCode] = useState<RejectReasonCode>("OUT_OF_SCOPE");
   const [rejectExplanation, setRejectExplanation] = useState("");
   const [rejectConfirmed, setRejectConfirmed] = useState(false);
+
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResponse, setAiResponse] = useState<AssistResponse | null>(null);
+  const [acceptedAiRun, setAcceptedAiRun] = useState<{
+    id: string;
+    hasConcern: boolean;
+  } | null>(null);
+  const [overrideReason, setOverrideReason] = useState("");
+
+  const reviewResult =
+    aiResponse?.result && "route" in aiResponse.result
+      ? (aiResponse.result as ReviewAssistResult)
+      : null;
+  const requiresApproveOverride = Boolean(acceptedAiRun?.hasConcern);
+
+  async function handleRunReviewAi() {
+    setAiError(null);
+    setAiLoading(true);
+    try {
+      const resp = await postCaseAssist(accessToken, complaint.id, {
+        task: "review",
+        expectedVersion: complaint.version,
+      });
+      setAiResponse(resp);
+    } catch (err) {
+      const mapped = mapApiErrorToHindi(err);
+      setAiError(mapped.message);
+    } finally {
+      setAiLoading(false);
+    }
+  }
+
+  function handleApplyReviewAi() {
+    if (!aiResponse || aiResponse.status !== "ok" || !reviewResult) {
+      return;
+    }
+    if (aiResponse.aiRunId) {
+      setAcceptedAiRun({
+        id: aiResponse.aiRunId,
+        hasConcern: reviewResult.hasConcern,
+      });
+    }
+    if (reviewResult.route !== "no_concern") {
+      setMode("RETURN");
+      const reasonParts = [
+        ...reviewResult.contradictions,
+        reviewResult.remainingWork,
+      ].filter((v): v is string => Boolean(v && v.trim()));
+      if (reasonParts.length > 0) {
+        setReturnReason(reasonParts.join(" · "));
+      }
+      if (reviewResult.remainingWork) {
+        setReturnNextAction(`${reviewResult.remainingWork} और नई फ़ोटो लगाएँ।`);
+      } else if (reviewResult.locationUncertainty) {
+        setReturnNextAction(reviewResult.locationUncertainty);
+      }
+    } else if (canApproveLatest && reviewResult.citizenMessageDraft) {
+      setMode("APPROVE");
+      setResolutionMessage(reviewResult.citizenMessageDraft);
+    }
+  }
 
   return (
     <div className="mt-4 space-y-4">
@@ -108,6 +175,99 @@ export function ReviewDecisionPanel({
           ) : null}
         </div>
       ) : null}
+
+      <AiAssistContainer
+        buttonLabel="AI से समाधान की समीक्षा करें"
+        helperNote="AI मूल शिकायत, फील्ड रिपोर्ट और उपलब्ध नमूना फ़ोटो की तुलना कर संभावित विरोधाभास या अधूरे काम को चिह्नित करती है।"
+        loading={aiLoading}
+        staleNotice={false}
+        errorMessage={aiError}
+        assist={aiResponse}
+        onRun={() => void handleRunReviewAi()}
+        onApply={
+          aiResponse?.status === "ok" && reviewResult ? handleApplyReviewAi : undefined
+        }
+        applyLabel={
+          reviewResult?.route === "no_concern"
+            ? "निस्तारण संदेश मसौदा भरें"
+            : "वापसी कारण फॉर्म में भरें"
+        }
+        applied={Boolean(acceptedAiRun)}
+      >
+        {reviewResult ? (
+          <div className="space-y-2 text-xs text-emerald-950">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-2.5 py-0.5 font-bold ${
+                  reviewResult.route === "concern"
+                    ? "bg-red-100 text-red-950"
+                    : reviewResult.route === "insufficient_evidence"
+                      ? "bg-amber-100 text-amber-950"
+                      : "bg-emerald-100 text-emerald-950"
+                }`}
+              >
+                {reviewResult.route === "concern"
+                  ? "संदेह / अधूरा काम"
+                  : reviewResult.route === "insufficient_evidence"
+                    ? "अपर्याप्त साक्ष्य"
+                    : "कोई स्पष्ट विरोधाभास नहीं"}
+              </span>
+              <span className="rounded bg-white px-2 py-0.5 font-medium text-emerald-900">
+                फ़ोटो विश्लेषण:{" "}
+                {reviewResult.photoVisibility === "unavailable"
+                  ? "उपलब्ध नहीं"
+                  : reviewResult.photoVisibility === "limited"
+                    ? "सीमित दृश्यता"
+                    : "समीक्षित"}
+              </span>
+            </div>
+
+            {reviewResult.visualObservation ? (
+              <p>
+                <strong>फ़ोटो अवलोकन:</strong> {reviewResult.visualObservation}
+              </p>
+            ) : null}
+
+            {reviewResult.contradictions.length > 0 ? (
+              <div className="rounded border border-red-300 bg-red-50 px-2.5 py-2 text-red-950">
+                <strong>विरोधाभास / संदेह:</strong>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {reviewResult.contradictions.map((c, idx) => (
+                    <li key={idx}>{c}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            {reviewResult.remainingWork ? (
+              <p className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 font-medium text-amber-950">
+                <strong>अधूरा / बाकी काम:</strong> {reviewResult.remainingWork}
+              </p>
+            ) : null}
+
+            {reviewResult.locationUncertainty ? (
+              <p>
+                <strong>स्थान अनिश्चितता:</strong> {reviewResult.locationUncertainty}
+              </p>
+            ) : null}
+
+            {reviewResult.evidenceLimitations.length > 0 ? (
+              <p className="text-emerald-950/85">
+                <strong>साक्ष्य सीमाएँ:</strong>{" "}
+                {reviewResult.evidenceLimitations.join(" · ")}
+              </p>
+            ) : null}
+
+            {reviewResult.citizenMessageDraft ? (
+              <p className="rounded border border-emerald-300 bg-white px-2.5 py-1.5">
+                <strong>नागरिक संदेश मसौदा:</strong> {reviewResult.citizenMessageDraft}
+              </p>
+            ) : null}
+
+            <QuoteList quotes={reviewResult.quotes} />
+          </div>
+        ) : null}
+      </AiAssistContainer>
 
       {!canApproveLatest ? (
         <div
@@ -172,11 +332,36 @@ export function ReviewDecisionPanel({
             onSubmitDecision({
               requestId: crypto.randomUUID(),
               expectedVersion: complaint.version,
+              aiRunId: acceptedAiRun?.id ?? null,
+              overrideReason:
+                requiresApproveOverride && overrideReason.trim().length > 0
+                  ? overrideReason.trim()
+                  : null,
               action: "APPROVE",
               payload: { confirmedComplete: true, resolutionMessage },
             });
           }}
         >
+          {requiresApproveOverride ? (
+            <div className="rounded-md border border-amber-300 bg-amber-50 p-3">
+              <label
+                htmlFor="approve-override-reason"
+                className="block text-sm font-semibold text-amber-950"
+              >
+                AI संदेह के बावजूद स्वीकृति का कारण (आवश्यक)
+              </label>
+              <textarea
+                id="approve-override-reason"
+                required
+                minLength={4}
+                rows={2}
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.target.value)}
+                placeholder="बताएँ कि आपने मौके या फ़ोटो से स्वयं क्या सत्यापित किया..."
+                className="mt-1 w-full rounded-md border border-amber-400 bg-white px-3 py-2 text-sm"
+              />
+            </div>
+          ) : null}
           <div>
             <label
               htmlFor="approve-message"
@@ -217,7 +402,8 @@ export function ReviewDecisionPanel({
               isSubmitting ||
               !canApproveLatest ||
               !confirmedComplete ||
-              resolutionMessage.trim().length < 4
+              resolutionMessage.trim().length < 4 ||
+              (requiresApproveOverride && overrideReason.trim().length < 4)
             }
             className="inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-md bg-emerald-800 px-4 py-2.5 text-base font-semibold text-white transition hover:bg-emerald-900 disabled:opacity-50"
           >
@@ -235,6 +421,7 @@ export function ReviewDecisionPanel({
             onSubmitDecision({
               requestId: crypto.randomUUID(),
               expectedVersion: complaint.version,
+              aiRunId: acceptedAiRun?.id ?? null,
               action: "RETURN",
               payload: { reason: returnReason, nextAction: returnNextAction },
             });

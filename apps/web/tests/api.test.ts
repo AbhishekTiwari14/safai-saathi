@@ -15,6 +15,7 @@ import {
   mapApiErrorToHindi,
   mapLoginErrorToHindi,
   postCaseAction,
+  postCaseAssist,
   uploadEvidence,
 } from "../lib/api";
 
@@ -193,5 +194,57 @@ describe("API client and Hindi formatters", () => {
 
     const demo = await createDemoCase("tok-1", "temple_lane");
     expect(demo.docket).toBe("SS-201");
+  });
+
+  test("postCaseAssist sends task/version and maps AI error codes to Hindi", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          aiRunId: "run-1",
+          task: "intake",
+          status: "ok",
+          cached: false,
+          model: "gemini-3.5-flash-lite",
+          promptVersion: "intake-v1",
+          caseVersion: 1,
+          inputHash: "h1",
+          latencyMs: 520,
+          inputTokens: 200,
+          outputTokens: 80,
+          graphTrace: ["intake_extract", "grounding_verified"],
+          candidates: [],
+          result: {
+            locality: "राजाजीपुरम",
+            landmark: "मंदिर के पीछे गली",
+            issue: "कूड़ा उठाव लंबित",
+            durationDays: 3,
+            missingFields: [],
+            possibleRelatedId: null,
+            uncertain: false,
+            evidenceQuotes: [{ source: "resident_original", quote: "मंदिर के पीछे गली" }],
+          },
+          message: "तथ्य निकाले गए।",
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await postCaseAssist("tok-1", "c-1", {
+      task: "intake",
+      expectedVersion: 1,
+    });
+    expect(res.aiRunId).toBe("run-1");
+    expect(res.status).toBe("ok");
+
+    expect(mapApiErrorToHindi(new ApiError(429, "ai_rate_limited")).message).toContain(
+      "AI अनुरोध सीमा",
+    );
+    expect(
+      mapApiErrorToHindi(new ApiError(422, "override_reason_required")).message,
+    ).toContain("AI द्वारा संदेह");
+    expect(
+      mapApiErrorToHindi(new ApiError(422, "field_note_required")).message,
+    ).toContain("4 अक्षर का फील्ड नोट");
   });
 });
