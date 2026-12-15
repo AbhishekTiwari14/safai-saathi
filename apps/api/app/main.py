@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Generator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, sessionmaker
@@ -20,6 +21,13 @@ from app.auth import (
 from app.config import Settings, get_settings
 from app.db import create_runtime_engine, create_session_factory, yield_session
 from app.graph_smoke import run_smoke
+from app.schemas import (
+    ActionCommand,
+    ActionResponse,
+    CaseDetailResponse,
+    CaseListResponse,
+)
+from app.services.cases import apply_case_action, get_case_detail, list_cases
 
 
 class WorkspaceSummary(BaseModel):
@@ -124,6 +132,39 @@ def create_app(
                 label=actor.workspace_label,
             ),
         )
+
+    @application.get("/v1/cases", response_model=CaseListResponse)
+    def read_cases(
+        response: Response,
+        q: str | None = Query(default=None, max_length=120),
+        stage: str | None = Query(default="OPEN", max_length=24),
+        urgency: str | None = Query(default=None, max_length=24),
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> CaseListResponse:
+        response.headers["Cache-Control"] = "no-store"
+        return list_cases(db, actor, q=q, stage=stage, urgency=urgency)
+
+    @application.get("/v1/cases/{case_id}", response_model=CaseDetailResponse)
+    def read_case_detail(
+        case_id: uuid.UUID,
+        response: Response,
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> CaseDetailResponse:
+        response.headers["Cache-Control"] = "no-store"
+        return get_case_detail(db, actor, case_id)
+
+    @application.post("/v1/cases/{case_id}/actions", response_model=ActionResponse)
+    def post_case_action(
+        case_id: uuid.UUID,
+        command: ActionCommand,
+        response: Response,
+        actor: ActorContext = Depends(get_actor),
+        db: Session = Depends(get_db),
+    ) -> ActionResponse:
+        response.headers["Cache-Control"] = "no-store"
+        return apply_case_action(db, actor, case_id, command)
 
     return application
 

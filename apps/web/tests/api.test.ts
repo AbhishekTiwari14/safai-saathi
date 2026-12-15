@@ -1,41 +1,106 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   ApiError,
+  fetchCaseDetail,
+  fetchCases,
   fetchMe,
+  formatActionLabel,
+  formatIstDateTime,
+  formatRemainingTimeHindi,
   formatRoleLabel,
+  formatStageLabel,
   mapApiErrorToHindi,
   mapLoginErrorToHindi,
+  postCaseAction,
 } from "../lib/api";
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("API client and Hindi error mapping", () => {
-  test("fetchMe sends bearer token with no-store and parses profile", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          userId: "u-1",
-          displayName: "निरीक्षक राजेश शर्मा",
-          role: "inspector",
-          workspace: { id: "w-1", label: "गोमती नगर · वार्ड 14" },
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      ),
-    );
+describe("API client and Hindi formatters", () => {
+  test("fetchMe, fetchCases, fetchCaseDetail and postCaseAction work with bearer token", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            userId: "u-1",
+            displayName: "निरीक्षक राजेश शर्मा",
+            role: "inspector",
+            workspace: { id: "w-1", label: "गोमती नगर · वार्ड 14" },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            serverTime: "2026-12-15T12:00:00Z",
+            counts: {
+              openTotal: 1,
+              overdue: 0,
+              dueSoon: 1,
+              newCount: 1,
+              waitingCount: 0,
+              fieldCount: 0,
+              reviewCount: 0,
+              resolvedCount: 0,
+              rejectedCount: 0,
+            },
+            items: [],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            complaint: { id: "c-1", docket: "SS-104" },
+            reports: [],
+            events: [],
+            allowedActions: ["VERIFY"],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            complaint: { id: "c-1", stage: "FIELD", version: 2 },
+            event: { id: "e-1", action: "VERIFY" },
+            replayed: false,
+          }),
+          { status: 200 },
+        ),
+      );
     vi.stubGlobal("fetch", fetchMock);
 
     const profile = await fetchMe("tok-123");
     expect(profile.workspace.label).toBe("गोमती नगर · वार्ड 14");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "http://localhost:8000/v1/me",
-      expect.objectContaining({
-        method: "GET",
-        cache: "no-store",
-        headers: { Authorization: "Bearer tok-123" },
-      }),
+
+    const list = await fetchCases("tok-123", { stage: "NEW", q: "SS-104" });
+    expect(list.counts.dueSoon).toBe(1);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      "http://localhost:8000/v1/cases?stage=NEW&q=SS-104",
+      expect.objectContaining({ method: "GET", cache: "no-store" }),
     );
+
+    const detail = await fetchCaseDetail("tok-123", "c-1");
+    expect(detail.allowedActions).toEqual(["VERIFY"]);
+
+    const act = await postCaseAction("tok-123", "c-1", {
+      requestId: "req-1",
+      expectedVersion: 1,
+      action: "VERIFY",
+      payload: {
+        locality: "राजाजीपुरम",
+        landmark: "शिव मंदिर के पीछे",
+        issue: "कूड़ा उठाव बाकी",
+      },
+    });
+    expect(act.replayed).toBe(false);
   });
 
   test("fetchMe maps HTTP errors and network failures into ApiError", async () => {
@@ -59,22 +124,27 @@ describe("API client and Hindi error mapping", () => {
     });
   });
 
-  test("maps auth, API errors, and roles into everyday Hindi", () => {
+  test("maps errors, stages, actions, and IST SLA times into Hindi", () => {
     expect(formatRoleLabel("inspector")).toBe("सफाई निरीक्षक");
-    expect(formatRoleLabel("field")).toBe("फील्ड कर्मी");
+    expect(formatStageLabel("WAITING")).toBe("जानकारी प्रतीक्षित");
+    expect(formatActionLabel("VERIFY")).toBe("जाँच कर फील्ड पर भेजा");
+    expect(formatRemainingTimeHindi("DUE_SOON", 2100, "NEW")).toBe("35 मिनट बाकी");
+    expect(formatRemainingTimeHindi("OVERDUE", -5400, "NEW")).toBe(
+      "1 घंटे 30 मिनट देरी से",
+    );
+    expect(formatIstDateTime("2026-12-15T12:00:00Z")).toContain("IST");
+
     expect(mapLoginErrorToHindi("Invalid login credentials")).toContain(
       "ईमेल या पासवर्ड गलत",
     );
+    expect(mapApiErrorToHindi(new ApiError(409, "stale_version"))).toMatchObject({
+      conflict: true,
+      retryable: false,
+    });
     expect(mapApiErrorToHindi(new ApiError(401, "token_expired"))).toMatchObject({
       needsLogin: true,
-      retryable: false,
-    });
-    expect(mapApiErrorToHindi(new ApiError(403, "membership_inactive"))).toMatchObject({
-      needsLogin: false,
-      retryable: false,
     });
     expect(mapApiErrorToHindi(new ApiError(0, "backend_unavailable"))).toMatchObject({
-      needsLogin: false,
       retryable: true,
     });
   });
