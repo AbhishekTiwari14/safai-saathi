@@ -1,0 +1,88 @@
+"""Application configuration loaded from environment or local .env fallback."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import dotenv_values
+
+API_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _read_env_map() -> dict[str, str]:
+    file_vals = dotenv_values(API_ROOT / ".env", interpolate=False)
+    merged: dict[str, str] = {}
+    for k, v in file_vals.items():
+        if v is not None:
+            merged[k] = v
+    for k, v in os.environ.items():
+        merged[k] = v
+    return merged
+
+
+def _parse_bool(raw: str | None, *, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes"}
+
+
+def parse_allowed_origins(raw: str) -> tuple[str, ...]:
+    origins: list[str] = []
+    for part in raw.split(","):
+        origin = part.strip().rstrip("/")
+        if not origin:
+            continue
+        if origin == "*":
+            raise ValueError("Wildcard CORS origin '*' is not permitted.")
+        origins.append(origin)
+    return tuple(origins)
+
+
+@dataclass(frozen=True)
+class Settings:
+    """Validated runtime settings for FastAPI (excludes migration and admin secrets)."""
+
+    web_origin: str
+    supabase_url: str
+    supabase_jwt_audience: str
+    database_url: str
+    ai_enabled: bool = False
+    demo_mode: bool = True
+    jwks_cache_ttl_seconds: int = 300
+
+    @property
+    def allowed_origins(self) -> list[str]:
+        return list(parse_allowed_origins(self.web_origin))
+
+    @property
+    def expected_issuer(self) -> str:
+        base = self.supabase_url.strip().rstrip("/")
+        return f"{base}/auth/v1" if base else ""
+
+    @property
+    def jwks_url(self) -> str:
+        base = self.supabase_url.strip().rstrip("/")
+        return f"{base}/auth/v1/.well-known/jwks.json" if base else ""
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    env = _read_env_map()
+    return Settings(
+        web_origin=(env.get("WEB_ORIGIN") or "http://localhost:3000").strip(),
+        supabase_url=(env.get("SUPABASE_URL") or "").strip().rstrip("/"),
+        supabase_jwt_audience=(
+            env.get("SUPABASE_JWT_AUDIENCE") or "authenticated"
+        ).strip(),
+        database_url=(env.get("DATABASE_URL") or "").strip(),
+        ai_enabled=_parse_bool(env.get("AI_ENABLED"), default=False),
+        demo_mode=_parse_bool(env.get("DEMO_MODE"), default=True),
+    )
+
+
+def get_migration_database_url() -> str:
+    env = _read_env_map()
+    return (env.get("MIGRATION_DATABASE_URL") or "").strip()

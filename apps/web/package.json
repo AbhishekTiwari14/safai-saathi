@@ -12,10 +12,12 @@
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
+    "test:e2e": "playwright test",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
     "@fontsource-variable/noto-sans-devanagari": "^5.2.0",
+    "@supabase/supabase-js": "^2.120.0",
     "next": "^16.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"

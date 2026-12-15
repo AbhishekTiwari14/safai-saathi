@@ -21,13 +21,14 @@ npm.cmd run build
 npm.cmd run dev
 ```
 
-Open `http://localhost:3000` for the Hindi landing page and `http://localhost:3000/api/health` for process health. The Devanagari font is bundled with the app.
+Open `http://localhost:3000` for the Hindi landing page, `http://localhost:3000/login` for inspector sign-in, `http://localhost:3000/cases` for the protected workspace shell, and `http://localhost:3000/api/health` for process health. The Devanagari font is bundled with the app.
 
 Run the API commands from `apps/api` in a separate terminal.
 
 ```powershell
 uv python install 3.12
 uv sync --frozen
+uv run alembic upgrade head
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -m "not integration and not live"
@@ -35,7 +36,13 @@ uv run python -m scripts.probe --offline
 uv run uvicorn app.main:app --port 8000
 ```
 
-Open `http://localhost:8000/health` and `http://localhost:8000/smoke/langgraph`. The temporary smoke route runs a compiled conditional graph against one fixed, fictional partial pickup. It returns the branch name with no model call. Both health routes return `{"status":"ok"}`.
+Open `http://localhost:8000/health` and `http://localhost:8000/smoke/langgraph`. The temporary smoke route runs a compiled conditional graph against one fixed, fictional partial pickup. It returns the branch name with no model call. Both health routes return `{"status":"ok"}`. Authenticated workspace lookup uses `GET /v1/me` with a Supabase ES256 `Authorization: Bearer` token verified against the project's JWKS.
+
+## Authentication and database setup (P1)
+
+- Configure `apps/api/.env` from `apps/api/.env.example` and `apps/web/.env.local` from `apps/web/.env.example`. Keep `TEST_DATABASE_URL` empty for normal runs and never point destructive integration tests at the demo database.
+- `DATABASE_URL` uses the Supabase transaction pooler (port `6543`) with `NullPool` and `prepare_threshold=None`. `MIGRATION_DATABASE_URL` uses the session pooler (port `5432`) for `uv run alembic upgrade head`.
+- Disable public registration in the Supabase Auth dashboard (`Authentication -> Sign In / Providers -> Allow new users to sign up: OFF`) and provision fictional demo accounts explicitly using `uv run python -m scripts.provision_demo` from `apps/api`.
 
 ## Gemini feasibility probe
 
